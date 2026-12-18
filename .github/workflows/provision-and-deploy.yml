@@ -43,7 +43,7 @@ jobs:
             exit 0
           fi
           changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA")
-          matches() { printf '%s\n' "$changed" | grep -qE "$1" && echo true || echo false; }
+          matches() { printf '%s\n' "$changed" | grep -E "$1" >/dev/null && echo true || echo false; }
           echo "infra=$(matches '^(infra/|scripts/(provision|common)\.sh$|\.github/workflows/provision-and-deploy\.yml$)')" >> "$GITHUB_OUTPUT"
           echo "web=$(matches '^(web/|scripts/(deploy|common)\.sh$|\.github/workflows/provision-and-deploy\.yml$)')" >> "$GITHUB_OUTPUT"
 
@@ -52,6 +52,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.infra == 'true'
     runs-on: ubuntu-latest
+    # Signs in with the federated credential of the production environment
+    environment: production
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -87,6 +89,7 @@ jobs:
       always() && needs.changes.outputs.web == 'true' &&
       (needs.provision.result == 'success' || needs.provision.result == 'skipped')
     runs-on: ubuntu-latest
+    environment: production
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6

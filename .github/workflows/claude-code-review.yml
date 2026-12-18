@@ -1,0 +1,178 @@
+name: Claude review (PR)
+
+# Claude reviews a PR (into any branch) only on demand — never automatically. Three ways to ask,
+# through the GitHub account named by the CLAUDE_GITHUB_USER variable (repo or org):
+#   - request a review from `<CLAUDE_GITHUB_USER>` (works on drafts too);
+#   - assign the PR to `<CLAUDE_GITHUB_USER>`;
+#   - comment `@<CLAUDE_GITHUB_USER> review` on the PR.
+# All three run this workflow with the review rules below; any other `@<CLAUDE_GITHUB_USER>` mention is
+# handled by claude.yml. Without the variable, this workflow never runs. Re-request the review, or
+# comment again, for a fresh pass after new pushes.
+# The result is a real GitHub review — inline comments plus a submitted review — on the PR head.
+# No `track_progress`: that switches the action to its mention mode, which feeds Claude the whole
+# comment history and its own reply-in-one-comment instructions, so it summarized earlier reviews
+# instead of reading the diff. With only `prompt`, Claude gets this prompt and nothing else.
+# Needs the Claude GitHub App, ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN, and CLAUDE_GITHUB_PAT.
+#
+# Two modes, picked from the repository the workflow runs in (never from anything a PR can change):
+#   - template: this repository, stratisd-labs/azure-static-web-app, reviewed as the template other
+#     projects are created from;
+#   - app: any other repository, i.e. a project created from the template.
+# Nothing in this file needs to change when the template is used. If the template repository is
+# ever renamed or moved, update TEMPLATE_REPOSITORY below.
+
+on:
+  pull_request:
+    types: [review_requested, assigned]
+  issue_comment:
+    types: [created]
+
+jobs:
+  review:
+    name: Claude review
+    # Fork PRs get no secrets on `pull_request`; on `issue_comment` only members and collaborators
+    # can ask, and the "Resolve PR" step refuses fork PRs.
+    # The CLAUDE_GITHUB_USER guard matters: unset, it would equal a missing login and the mention would be `@ review`.
+    if: >-
+      vars.CLAUDE_GITHUB_USER != '' && (
+        (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          (github.event.requested_reviewer.login == vars.CLAUDE_GITHUB_USER ||
+            github.event.assignee.login == vars.CLAUDE_GITHUB_USER)) ||
+        (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+          contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+          contains(github.event.comment.body, format('@{0} review', vars.CLAUDE_GITHUB_USER))))
+    # Job-level, not workflow-level: a run whose `if` is false must not join the group, or it
+    # cancels (or replaces in the queue) the run that does the work.
+    # Keyed by PR number: on `issue_comment` github.ref is the default branch for every PR.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+      TEMPLATE_REPOSITORY: stratisd-labs/azure-static-web-app
+    steps:
+      # From github.repository, which a PR can't change, and written before the checkout so no
+      # file from the PR is involved.
+      - name: Pick the review mode
+        id: mode
+        run: |
+          if [ "$GITHUB_REPOSITORY" = "$TEMPLATE_REPOSITORY" ]; then
+            mode=template
+          else
+            mode=app
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          {
+            echo "focus<<REVIEW_FOCUS_EOF"
+            if [ "$mode" = template ]; then
+              cat <<'TEMPLATE_EOF'
+          MODE: template. This repository is a template that other projects are created from, so review
+          the change as something every future project inherits. Judge it in this order:
+            1. Correctness bugs, regressions and security issues, including secrets, subscription or
+               tenant IDs, tokens or personal values committed to this public repository.
+            2. Scripts (`scripts/`): POSIX sh that runs the same locally and in GitHub Actions, safe to
+               re-run (idempotent: existing pieces are reused, nothing is duplicated or deleted by
+               accident), no bashisms, quoted variables, clear errors.
+            3. Terraform (`infra/`): valid and minimal, the state kept outside the app resource group,
+               least-privilege identity and roles, nothing that destroys or recreates existing resources
+               when a project is updated from the template.
+            4. Workflows (`.github/workflows/`): least-privilege `permissions`, no secrets exposed to
+               fork PRs, OIDC sign-in, no untrusted input used in `run:` steps.
+            5. Naming follows `<type>-<project>-<environment>-<location_short>`, and the README
+               describes what the code now does, including how to move an existing project.
+          Tool versions (the SWA CLI, Node, Terraform, the actions, the provider range) are deliberately
+          unpinned: do not report that. Do not suggest Renovate or Dependabot.
+          TEMPLATE_EOF
+            else
+              cat <<'APP_EOF'
+          MODE: app. This repository is a project created from the Azure Static Web App template. Review
+          the project's own site and its changes. Judge it in this order:
+            1. Correctness bugs, regressions and security issues, including secrets, subscription or
+               tenant IDs, tokens or personal values committed to the repository.
+            2. The site (`web/`): the content and the build (`web/package.json`, the output in
+               `web/dist/`), links and assets that resolve, and no inline scripts or styles that the
+               content security policy blocks.
+            3. The Static Web Apps config (`web/staticwebapp.config.json`): security headers kept, a
+               content security policy that is as strict as the site allows (any widening is justified
+               by what the site loads), correct routes, a 404 page, and a navigation fallback only for
+               single-page apps.
+            4. Accessibility basics: page language and title, headings in order, text alternatives for
+               images, labels on form fields, keyboard access, and colour contrast.
+            5. Any change the project made to `infra/`, `scripts/` or `.github/workflows/`: it must keep
+               the template's behaviour (idempotent scripts, OIDC sign-in, least-privilege roles, the
+               naming convention) unless the change explains why not.
+          Tool versions are deliberately unpinned: do not report that.
+          APP_EOF
+            fi
+            echo "REVIEW_FOCUS_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      # `issue_comment` carries no head / base refs, so look them up for both events alike.
+      - name: Resolve PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pr=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --json baseRefName,headRefOid,isCrossRepository)
+          if [ "$(printf '%s' "$pr" | jq -r .isCrossRepository)" = true ]; then
+            echo "::error::Fork PRs are not reviewed: their checkout would run with this repo's secrets."
+            exit 1
+          fi
+          echo "base=$(printf '%s' "$pr" | jq -r .baseRefName)" >> "$GITHUB_OUTPUT"
+          echo "head=$(printf '%s' "$pr" | jq -r .headRefOid)" >> "$GITHUB_OUTPUT"
+
+      # The PR head, with full history so `git diff origin/<base>...HEAD` works.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.pr.outputs.head }}
+          fetch-depth: 0
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.CLAUDE_GITHUB_PAT }}
+          # Post inline comments as they are made, not buffered and filtered after the run.
+          classify_inline_comments: false
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ env.PR_NUMBER }}
+            BASE BRANCH: ${{ steps.pr.outputs.base }}
+
+            Review this pull request. The working tree is the PR head. Start from the full change set —
+            `git diff origin/${{ steps.pr.outputs.base }}...HEAD` (or `gh pr diff ${{ env.PR_NUMBER }}`) — and
+            read the changed files in full where the diff alone is not enough to judge them. Review the
+            code as it is now; do not summarise or repeat earlier reviews or comments on the PR.
+
+            If the repository has an AGENTS.md or skills under `.agents/skills`, read them first and apply
+            their rules too. A change that contradicts one is a violation: cite the file that states the rule.
+
+            ${{ steps.mode.outputs.focus }}
+
+            Only report what you are confident about and can point to in the diff. Do not restate the PR
+            description.
+
+            Post each finding as an inline comment on the exact changed line with
+            `mcp__github_inline_comment__create_inline_comment`, prefixed with its severity
+            (blocking / suggestion / nit).
+
+            Finish by submitting the review — this is required, a plain PR comment does not count:
+              - any blocking finding: `gh pr review ${{ env.PR_NUMBER }} --request-changes --body "<summary>"`;
+              - otherwise:            `gh pr review ${{ env.PR_NUMBER }} --approve --body "<summary>"`.
+            The summary is short: a verdict and the count of findings per severity, or one line saying
+            nothing was worth raising, then a line `Mode: ${{ steps.mode.outputs.mode }}`. Always approve or
+            request changes — never submit a plain comment review.
+          claude_args: |
+            --max-turns 80
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr review *),Bash(gh pr diff *),Bash(gh pr view *),Bash(git diff *),Bash(git log *),Bash(git show *)"
+            --disallowedTools "Bash(gh pr review * --comment*)"

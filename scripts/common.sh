@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # Shared setup for the scripts in this folder. Sourced from the repository root.
 
 # Load .env and export its values so Terraform and the Azure CLI can see them
@@ -63,3 +64,124 @@ fi
 # Resource names; keep in sync with infra/main.tf
 app_resource_group="rg-$project-$environment-$location_short"
 app_name="stapp-$project-$environment-$location_short"
+
+# Terraform state storage. The account name must be globally unique, 3-24 lowercase
+# letters and digits, so it gets a stable suffix derived from the subscription and project
+state_suffix=$(printf '%08x' "$(printf '%s/%s' "$TF_VAR_subscription_id" "$project" | cksum | cut -d' ' -f1)")
+state_rg="${TFSTATE_RESOURCE_GROUP:-rg-$project-tfstate-$location_short}"
+state_account="${TFSTATE_STORAGE_ACCOUNT:-st$(printf '%s' "$project" | tr -cd 'a-z0-9' | cut -c1-12)tf$state_suffix}"
+state_container="${TFSTATE_CONTAINER:-tfstate}"
+state_key="${TFSTATE_KEY:-terraform.tfstate}"
+
+# Days that deleted state blobs and containers stay recoverable
+state_retention_days=14
+
+# Role that lets an identity read and write the state with Entra ID sign-in
+state_data_role="Storage Blob Data Contributor"
+
+# retry <attempts> <seconds> <command...>: new identities and role assignments can take
+# a while to replicate, so try again a few times before giving up
+retry() {
+  retry_attempts=$1
+  retry_wait=$2
+  shift 2
+  retry_try=1
+  until "$@"; do
+    if [ "$retry_try" -ge "$retry_attempts" ]; then
+      return 1
+    fi
+    retry_try=$((retry_try + 1))
+    sleep "$retry_wait"
+  done
+}
+
+# ensure_resource_group <name>: creates the resource group when it is missing
+ensure_resource_group() {
+  if [ "$(az group exists --name "$1" --subscription "$TF_VAR_subscription_id")" != "true" ]; then
+    echo "Creating resource group $1"
+    az group create --name "$1" --location "$location" \
+      --subscription "$TF_VAR_subscription_id" --output none
+  fi
+}
+
+# ensure_app_resource_group: Terraform only reads the app resource group, so the scripts
+# create it and keep its tags. Existing tags that are not listed here are left alone
+ensure_app_resource_group() {
+  ensure_resource_group "$app_resource_group"
+  set -- "project=$project" "environment=$environment" "managed_by=scripts"
+  if [ -n "$TF_VAR_owner" ]; then
+    set -- "$@" "owner=$TF_VAR_owner"
+  fi
+  az tag update --resource-id "/subscriptions/$TF_VAR_subscription_id/resourceGroups/$app_resource_group" \
+    --operation Merge --tags "$@" --output none
+}
+
+# ensure_state_storage: creates the state resource group and storage account when missing,
+# then applies the account settings on every run, so accounts made by an earlier version of
+# the template are brought up to date. The state is read and written with Entra ID sign-in,
+# so shared-key access is off. Versioning and soft delete keep earlier and deleted state
+# recoverable
+ensure_state_storage() {
+  if [ "$(az group exists --name "$state_rg" --subscription "$TF_VAR_subscription_id")" != "true" ]; then
+    echo "Creating resource group $state_rg"
+    az group create --name "$state_rg" --location "$location" \
+      --subscription "$TF_VAR_subscription_id" \
+      --tags project="$project" managed_by=provision.sh --output none
+  fi
+
+  if ! az storage account show --name "$state_account" --resource-group "$state_rg" \
+    --subscription "$TF_VAR_subscription_id" >/dev/null 2>&1; then
+    echo "Creating storage account $state_account"
+    az storage account create --name "$state_account" --resource-group "$state_rg" \
+      --subscription "$TF_VAR_subscription_id" --location "$location" \
+      --sku Standard_LRS --kind StorageV2 --min-tls-version TLS1_2 \
+      --allow-blob-public-access false --allow-shared-key-access false --output none
+  fi
+
+  az storage account update --name "$state_account" --resource-group "$state_rg" \
+    --subscription "$TF_VAR_subscription_id" --min-tls-version TLS1_2 \
+    --allow-blob-public-access false --allow-shared-key-access false --output none
+  az storage account blob-service-properties update --account-name "$state_account" \
+    --resource-group "$state_rg" --subscription "$TF_VAR_subscription_id" \
+    --enable-versioning true \
+    --enable-delete-retention true --delete-retention-days "$state_retention_days" \
+    --enable-container-delete-retention true \
+    --container-delete-retention-days "$state_retention_days" --output none
+
+  state_account_scope=$(az storage account show --name "$state_account" \
+    --resource-group "$state_rg" --subscription "$TF_VAR_subscription_id" --query id -o tsv)
+}
+
+# role_assignment_ids <assignee object id> <role> <scope>: ids of the assignments made at
+# exactly this scope (not on a parent or a child). Azure may change the case of a scope.
+# It lists by object id and doesn't look the principal up in Microsoft Graph, so a service
+# principal that has not replicated yet is not an error. Fails when the Azure call fails, so
+# that a failed call is never taken for "no assignments".
+# Call it as `ids=$(role_assignment_ids ...)` (or with `|| return 1`), never inside another
+# command substitution, which would hide the failure
+role_assignment_ids() {
+  role_scope_lc=$(printf '%s' "$3" | tr '[:upper:]' '[:lower:]')
+  if ! role_list=$(az role assignment list --assignee-object-id "$1" --fill-principal-name false \
+    --role "$2" --scope "$3" --query "[].[id,scope]" -o tsv); then
+    echo "Error: could not list the $2 assignments on $3" >&2
+    return 1
+  fi
+  while IFS="$(printf '\t')" read -r role_id role_found_scope; do
+    if [ "$(printf '%s' "$role_found_scope" | tr '[:upper:]' '[:lower:]')" = "$role_scope_lc" ]; then
+      echo "$role_id"
+    fi
+  done <<EOF
+$role_list
+EOF
+}
+
+# ensure_role <assignee object id> <ServicePrincipal|User> <role> <scope>
+ensure_role() {
+  existing_role_ids=$(role_assignment_ids "$1" "$3" "$4") || return 1
+  if [ -n "$existing_role_ids" ]; then
+    return 0
+  fi
+  echo "Assigning $3 on $4"
+  retry 5 10 az role assignment create --assignee-object-id "$1" \
+    --assignee-principal-type "$2" --role "$3" --scope "$4" --output none
+}

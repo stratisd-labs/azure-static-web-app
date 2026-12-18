@@ -21,6 +21,13 @@ if [ -f web/package.json ]; then
   npm --prefix web ci
   npm --prefix web run build
   app_dir=./web/dist
+  # The site defaults (headers, 404 page) are deployed with the build output. A file the
+  # build already produces is left alone, so the project's own version wins
+  for default_file in staticwebapp.config.json 404.html styles.css; do
+    if [ -f "web/$default_file" ] && [ ! -e "web/dist/$default_file" ]; then
+      cp "web/$default_file" "web/dist/$default_file"
+    fi
+  done
 else
   app_dir=./web
 fi

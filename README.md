@@ -7,18 +7,18 @@ It provisions an [Azure Static Web App](https://learn.microsoft.com/azure/static
 ## Repository layout
 
 ```text
-infra/              Terraform for the resource group and Static Web App
+infra/              Terraform for the Static Web App (it reads the resource group, which the scripts create)
 scripts/            provision.sh - runs Terraform; deploy.sh - builds (if needed) and deploys web/;
                     create-service-principal.sh - sets up the identity GitHub Actions uses;
                     common.sh - settings shared by all of them
-web/                The site itself (a placeholder index.html to start with)
+web/                The site itself (a placeholder page, a 404 page and staticwebapp.config.json to start with)
 .github/workflows/  provision-and-deploy.yml - provisions and deploys on push to main
 .vscode/tasks.json  A task for each script
 ```
 
 ## Prerequisites
 
-- [Terraform](https://developer.hashicorp.com/terraform/install) >= 1.6
+- [Terraform](https://developer.hashicorp.com/terraform/install) >= 1.7
 - [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), logged in with `az login`
 - [SWA CLI](https://azure.github.io/static-web-apps-cli/): `npm install -g @azure/static-web-apps-cli`
 - Node.js and npm, only if `web/` has a build step
@@ -64,9 +64,41 @@ Put your site in `web/`. The included `web/index.html` is only a placeholder.
 - **Plain static site:** put the HTML, CSS, JS and assets directly in `web/`. They are deployed as-is.
 - **Site with a build step** (Vite, React, etc.): add a `web/package.json` with a `build` script that outputs to `web/dist/`. The deploy script runs `npm ci` and `npm run build`, then deploys `web/dist/`.
 
+With a build step, the deploy script also copies `staticwebapp.config.json`, `404.html` and `styles.css` from `web/` into `web/dist/` unless the build already produced a file with that name, so the defaults below are deployed either way and your own version wins. A framework with a `public/` folder (Vite, for example) can keep its own copies there.
+
+#### Site defaults
+
+`web/staticwebapp.config.json` is the [Static Web Apps configuration](https://learn.microsoft.com/azure/static-web-apps/configuration). It ships with:
+
+| Header                      | Value                                                       |
+| --------------------------- | ----------------------------------------------------------- |
+| `Strict-Transport-Security` | `max-age=31536000`                                          |
+| `Content-Security-Policy`   | Only the site's own files; no inline scripts or styles; no framing |
+| `X-Content-Type-Options`    | `nosniff`                                                   |
+| `Referrer-Policy`           | `strict-origin-when-cross-origin`                           |
+| `X-Frame-Options`           | `DENY` (and `frame-ancestors 'none'` in the policy)         |
+| `Permissions-Policy`        | Camera, microphone, geolocation and other sensors off       |
+
+HSTS leaves out `includeSubDomains` on purpose: on a custom apex domain it would force HTTPS on every subdomain of it. Add it to the header once you know all of them support HTTPS.
+
+An unknown path returns `web/404.html` with status 404.
+
+The content security policy is strict on purpose, which is why the placeholder page keeps its CSS in `styles.css` and not in a `<style>` block. When your site needs more (a font or script from a CDN, an inline script), widen the matching directive in `Content-Security-Policy` instead of removing the header, for example `script-src 'self' https://cdn.example.com`.
+
+**Single-page apps.** A single-page app handles its own routes, so every path that is not a file should serve `index.html`. That is off by default, because it would hide the 404 page. To turn it on, add this to `staticwebapp.config.json`:
+
+```json
+"navigationFallback": {
+  "rewrite": "/index.html",
+  "exclude": ["/assets/*", "/*.{css,js,png,jpg,gif,svg,ico,json,webmanifest}"]
+}
+```
+
+Adjust `exclude` to the folders your build writes assets to, so that a missing asset still returns a 404 and not the app.
+
 ### 3. Terraform state storage
 
-Terraform state is kept in an Azure Storage account so that local runs and GitHub Actions share it. Each project gets its own, which `provision.sh` creates on the first run:
+Terraform state is kept in an Azure Storage account so that local runs and GitHub Actions share it. Each project gets its own, which `provision.sh` (or `create-service-principal.sh`, whichever runs first) creates:
 
 | Resource         | Name                                              |
 | ---------------- | ------------------------------------------------- |
@@ -74,11 +106,18 @@ Terraform state is kept in an Azure Storage account so that local runs and GitHu
 | Storage account  | `st<project>tf<suffix>` (letters and digits only) |
 | Container / blob | `tfstate` / `terraform.tfstate`                   |
 
-Storage account names must be globally unique, so `<suffix>` is derived from the subscription ID and project name. It is the same on every run and every machine. The account has blob versioning on, so earlier versions of the state can be restored.
+Storage account names must be globally unique, so `<suffix>` is derived from the subscription ID and project name. It is the same on every run and every machine. 
+The state is read and written with Entra ID sign-in, not with a storage key:
+
+- **Shared-key access is off** on the account, so a leaked account key opens nothing.
+- **Data access is a role.** An identity needs `Storage Blob Data Contributor` on the account. `create-service-principal.sh` gives it to the GitHub identity and to the person who runs the script.
+- **Deleted state is recoverable.** Blob versioning is on, and soft delete is on for blobs and containers for 14 days, so earlier and deleted versions of the state can be restored.
+
+`provision.sh` applies these settings on every run, so a storage account made by an earlier version of the template gets them on its next run.
 
 The state lives outside the app's resource group on purpose: `terraform destroy` must not delete its own state.
 
-To use an existing account instead, set `TFSTATE_RESOURCE_GROUP`, `TFSTATE_STORAGE_ACCOUNT`, `TFSTATE_CONTAINER` and `TFSTATE_KEY` (in `.env` and as GitHub variables). The script still creates them if they don't exist.
+To use an existing account instead, set `TFSTATE_RESOURCE_GROUP`, `TFSTATE_STORAGE_ACCOUNT`, `TFSTATE_CONTAINER` and `TFSTATE_KEY` (in `.env` and as GitHub variables). The script still creates them if they don't exist, and it applies the settings above to the account, shared-key access off included. Anything else that reads that account with a key stops working.
 
 ### 4. Configure local settings
 
@@ -88,7 +127,7 @@ cp .env.example .env
 
 Nothing in it is required. It only holds optional overrides. `.env` is git-ignored.
 
-Locally, Terraform authenticates with your `az login` session, so the `ARM_*` service principal variables are optional. Set them only if you want to run as the service principal.
+Locally, Terraform authenticates with your `az login` session, so the `ARM_*` service principal variables are optional. Set them only if you want to run as the service principal. Because the state uses Entra ID sign-in, your user needs the `Storage Blob Data Contributor` role on the state account. `create-service-principal.sh` and `provision.sh` assign it to you when you are allowed to assign roles; otherwise ask an owner of the subscription to.
 
 ### 5. Provision the infrastructure
 
@@ -98,7 +137,7 @@ Run from the repository root, or use the **Provision Azure infrastructure** VS C
 sh scripts/provision.sh
 ```
 
-The script creates the state storage if needed, runs `terraform init` against it and then `terraform apply`. Locally it asks for confirmation before applying. After `apply`, the site URL is shown in the `default_hostname` output.
+The script registers the `Microsoft.Web` and `Microsoft.Storage` resource providers when you run it locally (it needs the right to, otherwise ask an owner), creates the resource groups and the state storage if needed, runs `terraform init` against the state and then `terraform apply`. The app resource group is created by the script, not by Terraform: Terraform only reads it. The script keeps the `project`, `environment`, `managed_by` and `owner` tags on it. The `tags` variable applies to the Static Web App. Locally it asks for confirmation before applying. After `apply`, the site URL is shown in the `default_hostname` output.
 
 ### 6. Deploy the site
 
@@ -121,6 +160,8 @@ One workflow, `provision-and-deploy.yml`, runs on push to `main`. It only runs t
 
 Running it manually (**Actions → Provision and deploy → Run workflow**) runs both jobs.
 
+Both jobs run in the GitHub `production` environment. `create-service-principal.sh` creates it when the GitHub CLI is signed in, and the workflow creates it on its first run otherwise. The script restricts it to deployments from `main` (a branch rule), because the credential trusts the environment, not a branch: without the rule, a workflow on any pushed branch that names `production` could sign in to Azure. Re-running the script applies the rule to an environment that already exists and keeps the reviewers, wait timer, self-review and administrator-bypass settings you added (an environment restricted to protected branches is switched to the `main` rule). To require a reviewer before a push to `main` provisions or deploys, add them under **Settings → Environments → production**. The workflow does not need to change.
+
 ### Service principal
 
 Both jobs sign in to Azure as a service principal using [OpenID Connect](https://learn.microsoft.com/azure/developer/github/connect-from-azure-openid-connect): GitHub issues a short-lived token for each run, so there is no client secret to store or rotate.
@@ -134,11 +175,25 @@ sh scripts/create-service-principal.sh
 You need rights to create app registrations in Entra ID and to assign roles on the subscription. The script:
 
 - creates the app registration and service principal `sp-<project>-github`
-- gives it Contributor on the subscription (it creates resource groups, so resource-group scope is not enough)
-- adds a federated credential that trusts GitHub Actions runs on `main` of this repository, taken from the `origin` remote (set `GITHUB_REPOSITORY=<owner>/<repo>` in the environment or `.env` to override). When the GitHub CLI is signed in, the subject format is read from GitHub, so repositories whose tokens use immutable IDs (`repo:<owner>@<id>/<repo>@<id>`) work too, and an existing credential with the wrong subject is updated
+- registers the `Microsoft.Web` and `Microsoft.Storage` resource providers, which the identity can't do itself
+- creates the app and state resource groups and the state storage account
+- gives the service principal Contributor on those two resource groups **only**, and `Storage Blob Data Contributor` on the state account. It has no role on the subscription, so a leaked workflow can't touch anything else in it
+- adds a federated credential for the `production` environment (provision and deploy). There is no credential for pull requests: no workflow uses one yet, and it would let any workflow on a pull request sign in with the identity's access. The repository is taken from the `origin` remote (set `GITHUB_REPOSITORY=<owner>/<repo>` in the environment or `.env` to override). When the GitHub CLI is signed in, the subject format is read from GitHub, so repositories whose tokens use immutable IDs (`repo:<owner>@<id>/<repo>@<id>`) work too, and an existing credential with the wrong subject is updated
+- creates the `production` environment if it is missing and the GitHub CLI is signed in, and restricts it to deployments from `main`. It applies the same rule to an existing environment and keeps its reviewers
 - sets `ARM_CLIENT_ID`, `ARM_TENANT_ID` and `ARM_SUBSCRIPTION_ID` as repository variables if the [GitHub CLI](https://cli.github.com/) is installed and signed in, otherwise prints them to add by hand
 
 It reuses whatever already exists, so it is safe to run again.
+
+### Moving an existing project
+
+A project made from an earlier version of the template had the identity as Contributor on the whole subscription, a credential for `main`, and Terraform creating the resource group. To move it:
+
+1. Merge the template's changes into the project, but **don't push them to `main` yet**: the workflow would run in the `production` environment before its credential exists.
+2. Run `sh scripts/create-service-principal.sh` with an account that may assign roles. It adds everything listed above (including the `main`-only rule on the `production` environment), then removes the subscription-wide Contributor role and the `main` credential (and a pull request credential, if an earlier run created one). Nothing else is deleted.
+3. Run `sh scripts/provision.sh` once, locally (the workflow on `main` is still the old one, and its credential is gone after step 2). It turns shared-key access off on the state account and soft delete on, and Terraform stops managing the resource group. It does this **without deleting it**: the state forgets the group, and the group and the Static Web App stay as they are.
+4. Push to `main`.
+
+If the project also uses other resource groups with this service principal, give it a role on them before step 2, because step 2 removes its access to the rest of the subscription.
 
 ### Repository variables
 
@@ -165,8 +220,9 @@ terraform -chdir=infra destroy
 
 Run `provision.sh` first on a fresh clone so Terraform is initialised against the remote state.
 
-This leaves the state storage in place. Once you no longer need the state, remove it too:
+This removes the Static Web App but leaves both resource groups in place, because the scripts created them. Once you no longer need them, remove them too, together with the state:
 
 ```sh
+az group delete --name rg-<project>-<environment>-<location_short>
 az group delete --name rg-<project>-tfstate-<location_short>
 ```
