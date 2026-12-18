@@ -154,13 +154,15 @@ ensure_state_storage() {
 
 # role_assignment_ids <assignee object id> <role> <scope>: ids of the assignments made at
 # exactly this scope (not on a parent or a child). Azure may change the case of a scope.
-# Fails when the Azure call fails, so that a failed call is never taken for "no assignments".
+# It lists by object id and doesn't look the principal up in Microsoft Graph, so a service
+# principal that has not replicated yet is not an error. Fails when the Azure call fails, so
+# that a failed call is never taken for "no assignments".
 # Call it as `ids=$(role_assignment_ids ...)` (or with `|| return 1`), never inside another
 # command substitution, which would hide the failure
 role_assignment_ids() {
   role_scope_lc=$(printf '%s' "$3" | tr '[:upper:]' '[:lower:]')
-  if ! role_list=$(az role assignment list --assignee "$1" --role "$2" --scope "$3" \
-    --query "[].[id,scope]" -o tsv); then
+  if ! role_list=$(az role assignment list --assignee-object-id "$1" --fill-principal-name false \
+    --role "$2" --scope "$3" --query "[].[id,scope]" -o tsv); then
     echo "Error: could not list the $2 assignments on $3" >&2
     return 1
   fi
