@@ -78,7 +78,10 @@ ensure_role "$plan_sp_object_id" ServicePrincipal "$state_read_role" "$state_acc
 # (listSecrets) is not in Reader, so the plan identity gets a custom role with only what the
 # previews need, on the app resource group. The built-in Static Web App Contributor would
 # also let it change the app itself
-preview_role="swa-preview-deployer-$project"
+# Custom role names are unique in the whole tenant, and the role can only be assigned in this
+# app resource group, so the name is as specific as the resources: the same project in another
+# subscription (the suffix comes from it), environment or region gets its own role
+preview_role="swa-preview-deployer-$project-$environment-$location_short-$state_suffix"
 preview_role_found=$(az role definition list --custom-role-only true --name "$preview_role" \
   --subscription "$TF_VAR_subscription_id" --query "[0].roleName" -o tsv)
 if [ -z "$preview_role_found" ]; then
