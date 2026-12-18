@@ -16,7 +16,7 @@ ensure_state_storage
 if [ "$CI" != "true" ]; then
   for namespace in Microsoft.Web Microsoft.Storage; do
     az provider register --subscription "$TF_VAR_subscription_id" --namespace "$namespace" --wait ||
-      echo "Warning: could not register $namespace; ask an owner of the subscription to" >&2
+      echo "Warning: could not register $namespace; ask an owner of the subscription to run: az provider register --namespace $namespace" >&2
   done
 fi
 
