@@ -98,7 +98,12 @@ jobs:
           sed -E 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<id>/g' \
             "$RUNNER_TEMP/plan.log" |
             awk 'BEGIN { owner = ENVIRON["RESOURCE_OWNER"] }
-              { while (owner != "" && (i = index($0, owner)) > 0) $0 = substr($0, 1, i - 1) "<owner>" substr($0, i + length(owner)); print }' \
+              { out = ""; rest = $0
+                while (owner != "" && (i = index(rest, owner)) > 0) {
+                  out = out substr(rest, 1, i - 1) "<owner>"
+                  rest = substr(rest, i + length(owner))
+                }
+                print out rest }' \
             > "$RUNNER_TEMP/plan-clean.log"
           log="$RUNNER_TEMP/plan-clean.log"
           if [ "$PLAN_OUTCOME" = success ]; then
