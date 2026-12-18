@@ -160,7 +160,7 @@ One workflow, `provision-and-deploy.yml`, runs on push to `main`. It only runs t
 
 Running it manually (**Actions → Provision and deploy → Run workflow**) runs both jobs.
 
-Both jobs run in the GitHub `production` environment. `create-service-principal.sh` creates it when the GitHub CLI is signed in, and the workflow creates it on its first run otherwise. The script restricts it to deployments from `main` (a branch rule), because the credential trusts the environment, not a branch: without the rule, a workflow on any pushed branch that names `production` could sign in to Azure. Re-running the script applies the rule to an environment that already exists and keeps any reviewers or wait timer you added. To require a reviewer before a push to `main` provisions or deploys, add them under **Settings → Environments → production**. The workflow does not need to change.
+Both jobs run in the GitHub `production` environment. `create-service-principal.sh` creates it when the GitHub CLI is signed in, and the workflow creates it on its first run otherwise. The script restricts it to deployments from `main` (a branch rule), because the credential trusts the environment, not a branch: without the rule, a workflow on any pushed branch that names `production` could sign in to Azure. Re-running the script applies the rule to an environment that already exists and keeps the reviewers, wait timer, self-review and administrator-bypass settings you added (an environment restricted to protected branches is switched to the `main` rule). To require a reviewer before a push to `main` provisions or deploys, add them under **Settings → Environments → production**. The workflow does not need to change.
 
 ### Service principal
 

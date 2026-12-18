@@ -130,6 +130,7 @@ if [ "$gh_ready" = true ]; then
     echo "Restricting the production environment on $repo to main"
     # Updating an environment replaces its settings, so send the current ones back with it
     env_body=$(gh api "$env_url" --jq '{
+      can_admins_bypass: (if .can_admins_bypass == null then true else .can_admins_bypass end),
       wait_timer: ([.protection_rules[]? | select(.type == "wait_timer") | .wait_timer] | first // 0),
       prevent_self_review: ([.protection_rules[]? | select(.type == "required_reviewers") | .prevent_self_review] | first // false),
       reviewers: [.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]? | {type: .type, id: .reviewer.id}],
