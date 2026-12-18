@@ -153,21 +153,30 @@ ensure_state_storage() {
 }
 
 # role_assignment_ids <assignee object id> <role> <scope>: ids of the assignments made at
-# exactly this scope (not on a parent or a child). Azure may change the case of a scope
+# exactly this scope (not on a parent or a child). Azure may change the case of a scope.
+# Fails when the Azure call fails, so that a failed call is never taken for "no assignments".
+# Call it as `ids=$(role_assignment_ids ...)` (or with `|| return 1`), never inside another
+# command substitution, which would hide the failure
 role_assignment_ids() {
   role_scope_lc=$(printf '%s' "$3" | tr '[:upper:]' '[:lower:]')
-  az role assignment list --assignee "$1" --role "$2" --scope "$3" \
-    --query "[].[id,scope]" -o tsv |
-    while IFS="$(printf '\t')" read -r role_id role_found_scope; do
-      if [ "$(printf '%s' "$role_found_scope" | tr '[:upper:]' '[:lower:]')" = "$role_scope_lc" ]; then
-        echo "$role_id"
-      fi
-    done
+  if ! role_list=$(az role assignment list --assignee "$1" --role "$2" --scope "$3" \
+    --query "[].[id,scope]" -o tsv); then
+    echo "Error: could not list the $2 assignments on $3" >&2
+    return 1
+  fi
+  while IFS="$(printf '\t')" read -r role_id role_found_scope; do
+    if [ "$(printf '%s' "$role_found_scope" | tr '[:upper:]' '[:lower:]')" = "$role_scope_lc" ]; then
+      echo "$role_id"
+    fi
+  done <<EOF
+$role_list
+EOF
 }
 
 # ensure_role <assignee object id> <ServicePrincipal|User> <role> <scope>
 ensure_role() {
-  if [ -n "$(role_assignment_ids "$1" "$3" "$4")" ]; then
+  existing_role_ids=$(role_assignment_ids "$1" "$3" "$4") || return 1
+  if [ -n "$existing_role_ids" ]; then
     return 0
   fi
   echo "Assigning $3 on $4"

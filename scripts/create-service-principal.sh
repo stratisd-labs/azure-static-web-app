@@ -61,7 +61,8 @@ fi
 
 # Earlier versions of the template made the identity Contributor on the whole
 # subscription. Remove it now that the roles above are in place
-for old_role_id in $(role_assignment_ids "$sp_object_id" Contributor "$scope"); do
+old_role_ids=$(role_assignment_ids "$sp_object_id" Contributor "$scope")
+for old_role_id in $old_role_ids; do
   echo "Removing Contributor on $scope"
   az role assignment delete --ids "$old_role_id"
 done
