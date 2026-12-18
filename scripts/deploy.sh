@@ -16,6 +16,11 @@ if [ -z "$SWA_DEPLOYMENT_TOKEN" ]; then
   exit 1
 fi
 
+# Keep the token out of the logs of GitHub Actions, whatever a later step prints
+if [ "$GITHUB_ACTIONS" = "true" ]; then
+  echo "::add-mask::$SWA_DEPLOYMENT_TOKEN"
+fi
+
 # Build web/ if it has a build step, otherwise deploy it as plain static files
 if [ -f web/package.json ]; then
   npm --prefix web ci
@@ -32,6 +37,7 @@ else
   app_dir=./web
 fi
 
+# SWA_ENVIRONMENT is production unless preview.sh sets it to a preview environment's name
 swa deploy "$app_dir" \
   --deployment-token "$SWA_DEPLOYMENT_TOKEN" \
-  --env production
+  --env "${SWA_ENVIRONMENT:-production}"

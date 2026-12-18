@@ -1,0 +1,129 @@
+name: Pull request preview
+
+# A pull request from this repository gets its own preview environment of the Static Web
+# App, named pr<number>. Its URL is posted on the pull request once. Each push updates the
+# same preview, and closing or merging the pull request deletes it. The production site is
+# never touched: the scripts refuse the production environment. Pull requests from forks get
+# no preview and no Azure sign-in.
+#
+# It signs in as the pull request identity (ARM_PLAN_CLIENT_ID) and is skipped until that
+# variable is set. It is also skipped in the template repository itself, which is never
+# provisioned. Previews run the pull request's code, so only same-repository pull requests
+# get one.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    branches: [main]
+
+# One run per pull request at a time. A newer run waits instead of cancelling a deploy that
+# is half done, or a delete
+concurrency:
+  group: pr-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy the preview
+    # The repository name is the template's own: previews are skipped there
+    if: >-
+      github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.repository != 'stratisd-labs/azure-static-web-app' &&
+      vars.ARM_PLAN_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: lts/*
+
+      - name: Install SWA CLI
+        run: npm install -g @azure/static-web-apps-cli
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.ARM_PLAN_CLIENT_ID }}
+          tenant-id: ${{ vars.ARM_TENANT_ID }}
+          subscription-id: ${{ vars.ARM_SUBSCRIPTION_ID }}
+
+      - name: Deploy the preview
+        id: preview
+        run: |
+          sh scripts/preview.sh deploy "pr$PR_NUMBER" | tee "$RUNNER_TEMP/preview.log"
+          echo "url=$(tail -n 1 "$RUNNER_TEMP/preview.log")" >> "$GITHUB_OUTPUT"
+        env:
+          ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+          RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
+
+      # Posted once. A later push updates the same preview at the same URL, so the comment is
+      # found by its marker and left alone
+      - name: Post the preview URL once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_URL: ${{ steps.preview.outputs.url }}
+        run: |
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- swa-preview -->"))) | .id' |
+            tail -n 1)
+          if [ -z "$existing" ]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+              -f body="<!-- swa-preview -->
+          **Preview:** $PREVIEW_URL
+
+          It is updated on each push and deleted when this pull request is closed." --silent
+          fi
+
+  cleanup:
+    name: Delete the preview
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.repository != 'stratisd-labs/azure-static-web-app' &&
+      vars.ARM_PLAN_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.ARM_PLAN_CLIENT_ID }}
+          tenant-id: ${{ vars.ARM_TENANT_ID }}
+          subscription-id: ${{ vars.ARM_SUBSCRIPTION_ID }}
+
+      - name: Delete the preview
+        run: sh scripts/preview.sh delete "pr$PR_NUMBER"
+        env:
+          ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+          RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
+
+      - name: Mark the preview as removed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- swa-preview -->"))) | .id' |
+            tail -n 1)
+          if [ -n "$existing" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" \
+              -f body="<!-- swa-preview -->
+          The preview of this pull request was deleted when it was closed." --silent
+          fi
