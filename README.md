@@ -178,7 +178,7 @@ You need rights to create app registrations in Entra ID and to assign roles on t
 - registers the `Microsoft.Web` and `Microsoft.Storage` resource providers, which the identity can't do itself
 - creates the app and state resource groups and the state storage account
 - gives the service principal Contributor on those two resource groups **only**, and `Storage Blob Data Contributor` on the state account. It has no role on the subscription, so a leaked workflow can't touch anything else in it
-- adds two federated credentials, for the `production` environment (provision and deploy) and for pull requests of this repository. The repository is taken from the `origin` remote (set `GITHUB_REPOSITORY=<owner>/<repo>` in the environment or `.env` to override). When the GitHub CLI is signed in, the subject format is read from GitHub, so repositories whose tokens use immutable IDs (`repo:<owner>@<id>/<repo>@<id>`) work too, and an existing credential with the wrong subject is updated
+- adds a federated credential for the `production` environment (provision and deploy). There is no credential for pull requests: no workflow uses one yet, and it would let any workflow on a pull request sign in with the identity's access. The repository is taken from the `origin` remote (set `GITHUB_REPOSITORY=<owner>/<repo>` in the environment or `.env` to override). When the GitHub CLI is signed in, the subject format is read from GitHub, so repositories whose tokens use immutable IDs (`repo:<owner>@<id>/<repo>@<id>`) work too, and an existing credential with the wrong subject is updated
 - creates the `production` environment if it is missing and the GitHub CLI is signed in
 - sets `ARM_CLIENT_ID`, `ARM_TENANT_ID` and `ARM_SUBSCRIPTION_ID` as repository variables if the [GitHub CLI](https://cli.github.com/) is installed and signed in, otherwise prints them to add by hand
 
@@ -189,7 +189,7 @@ It reuses whatever already exists, so it is safe to run again.
 A project made from an earlier version of the template had the identity as Contributor on the whole subscription, a credential for `main`, and Terraform creating the resource group. To move it:
 
 1. Merge the template's changes into the project, but **don't push them to `main` yet**: the workflow would run in the `production` environment before its credential exists.
-2. Run `sh scripts/create-service-principal.sh` with an account that may assign roles. It adds everything listed above, then removes the subscription-wide Contributor role and the `main` credential. Nothing else is deleted.
+2. Run `sh scripts/create-service-principal.sh` with an account that may assign roles. It adds everything listed above, then removes the subscription-wide Contributor role and the `main` credential (and a pull request credential, if an earlier run created one). Nothing else is deleted.
 3. Run `sh scripts/provision.sh` once, locally (the workflow on `main` is still the old one, and its credential is gone after step 2). It turns shared-key access off on the state account and soft delete on, and Terraform stops managing the resource group. It does this **without deleting it**: the state forgets the group, and the group and the Static Web App stay as they are.
 4. Push to `main`.
 
