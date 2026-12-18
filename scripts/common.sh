@@ -1,7 +1,7 @@
 # shellcheck shell=sh
-# This file is only sourced. Its variables are used by the scripts that source it, which
-# shellcheck does not follow when it checks this file on its own (older versions), so it
-# reports them as unused
+# This file is only sourced. The scripts that source it use its variables, but older versions
+# of the linter, like the one on the Ubuntu runner, check this file on its own and report
+# them as unused.
 # shellcheck disable=SC2034
 # Shared setup for the scripts in this folder. Sourced from the repository root.
 
