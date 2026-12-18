@@ -1,4 +1,8 @@
 # shellcheck shell=sh
+# This file is only sourced. Its variables are used by the scripts that source it, which
+# shellcheck does not follow when it checks this file on its own (older versions), so it
+# reports them as unused
+# shellcheck disable=SC2034
 # Shared setup for the scripts in this folder. Sourced from the repository root.
 
 # Load .env and export its values so Terraform and the Azure CLI can see them
