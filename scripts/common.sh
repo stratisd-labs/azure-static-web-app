@@ -1,4 +1,8 @@
 # shellcheck shell=sh
+# This file is only sourced. The scripts that source it use its variables, but older versions
+# of the linter, like the one on the Ubuntu runner, check this file on its own and report
+# them as unused.
+# shellcheck disable=SC2034
 # Shared setup for the scripts in this folder. Sourced from the repository root.
 
 # Load .env and export its values so Terraform and the Azure CLI can see them
@@ -78,6 +82,9 @@ state_retention_days=14
 
 # Role that lets an identity read and write the state with Entra ID sign-in
 state_data_role="Storage Blob Data Contributor"
+
+# Role that lets an identity only read the state (the pull request plan)
+state_read_role="Storage Blob Data Reader"
 
 # retry <attempts> <seconds> <command...>: new identities and role assignments can take
 # a while to replicate, so try again a few times before giving up

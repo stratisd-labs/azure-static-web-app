@@ -1,0 +1,144 @@
+name: Pull request checks
+
+# Every pull request to main gets checks that need no Azure: Terraform format and validate,
+# and shellcheck. Pull requests from this repository also get `terraform plan` against the
+# real state, shown as a comment that is updated on each push. Pull requests from forks never
+# sign in to Azure and never run the plan.
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Format, validate and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Terraform format
+        run: terraform fmt -check -recursive -diff infra
+
+      - name: Terraform validate
+        run: |
+          terraform -chdir=infra init -backend=false -input=false
+          terraform -chdir=infra validate
+
+      - name: Shellcheck
+        run: shellcheck scripts/*.sh
+
+  plan:
+    name: Terraform plan
+    needs: checks
+    # Only for pull requests from this repository: a fork's code must never run with Azure
+    # access. Skipped until the repository variables are set, like the deploy workflow.
+    # Signs in as the read-only plan identity, never as the one that provisions and deploys
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.ARM_PLAN_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.ARM_PLAN_CLIENT_ID }}
+          tenant-id: ${{ vars.ARM_TENANT_ID }}
+          subscription-id: ${{ vars.ARM_SUBSCRIPTION_ID }}
+
+      # scripts/plan.sh only reads: it never applies, and it takes no state lock
+      - name: Plan
+        id: plan
+        continue-on-error: true
+        run: sh scripts/plan.sh > "$RUNNER_TEMP/plan.log" 2>&1
+        env:
+          ARM_USE_OIDC: "true"
+          ARM_CLIENT_ID: ${{ vars.ARM_PLAN_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+          RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
+          TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP }}
+          TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          TFSTATE_CONTAINER: ${{ vars.TFSTATE_CONTAINER }}
+          TFSTATE_KEY: ${{ vars.TFSTATE_KEY }}
+
+      # One comment per pull request, found by its marker and updated on each push. The
+      # comment and the run summary are public on a public repository, so the plan is cleaned
+      # first: every GUID (subscription, tenant, client IDs) and the owner tag are replaced.
+      # The raw log is never printed
+      - name: Show the plan on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_OUTCOME: ${{ steps.plan.outcome }}
+          RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
+        run: |
+          sed -E 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<id>/g' \
+            "$RUNNER_TEMP/plan.log" |
+            awk 'BEGIN { owner = ENVIRON["RESOURCE_OWNER"] }
+              { out = ""; rest = $0
+                while (owner != "" && (i = index(rest, owner)) > 0) {
+                  out = out substr(rest, 1, i - 1) "<owner>"
+                  rest = substr(rest, i + length(owner))
+                }
+                print out rest }' \
+            > "$RUNNER_TEMP/plan-clean.log"
+          log="$RUNNER_TEMP/plan-clean.log"
+          if [ "$PLAN_OUTCOME" = success ]; then
+            summary=$(grep -E '^(Plan:|No changes\.|Not provisioned yet)' "$log" | tail -n 1 || true)
+            summary="${summary:-Plan finished.}"
+          else
+            summary="The plan failed."
+          fi
+          {
+            echo "<!-- terraform-plan -->"
+            echo "### Terraform plan"
+            echo
+            echo "**$summary** Commit $GITHUB_SHA. Nothing was applied."
+            echo
+            echo "<details><summary>Output</summary>"
+            echo
+            echo '````text'
+            tail -c 60000 "$log"
+            echo '````'
+            echo "</details>"
+          } > "$RUNNER_TEMP/comment.md"
+          cat "$RUNNER_TEMP/comment.md" >> "$GITHUB_STEP_SUMMARY"
+          comment_id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- terraform-plan -->"))) | .id' |
+            tail -n 1)
+          if [ -n "$comment_id" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment_id" \
+              -F body=@"$RUNNER_TEMP/comment.md" --silent
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+              -F body=@"$RUNNER_TEMP/comment.md" --silent
+          fi
+
+      - name: Fail when the plan failed
+        if: steps.plan.outcome == 'failure'
+        run: |
+          echo "::error::terraform plan failed; see the comment on the pull request"
+          exit 1

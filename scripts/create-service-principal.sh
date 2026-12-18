@@ -2,7 +2,8 @@
 set -e
 
 # Creates the service principal GitHub Actions signs in as, and trusts the production
-# environment of this repository via OIDC. It limits the identity to this
+# environment of this repository via OIDC, and a read-only second identity that the pull
+# request plan signs in as. It limits the identity to this
 # project's resource groups. Safe to re-run: existing pieces are reused, not duplicated, and
 # a project set up by an earlier version of the template is moved to this setup
 
@@ -20,20 +21,34 @@ if [ -z "$repo" ]; then
 fi
 
 sp_name="sp-$project-github"
+plan_sp_name="sp-$project-github-plan"
 scope="/subscriptions/$TF_VAR_subscription_id"
 tenant_id=$(az account show --subscription "$TF_VAR_subscription_id" --query tenantId -o tsv)
 
-app_id=$(az ad app list --display-name "$sp_name" --query "[0].appId" -o tsv)
-if [ -z "$app_id" ]; then
-  echo "Creating app registration $sp_name"
-  app_id=$(az ad app create --display-name "$sp_name" --query appId -o tsv)
-fi
+# ensure_identity <name>: creates the app registration and service principal when missing and
+# sets identity_app_id and identity_sp_object_id
+ensure_identity() {
+  identity_app_id=$(az ad app list --display-name "$1" --query "[0].appId" -o tsv)
+  if [ -z "$identity_app_id" ]; then
+    echo "Creating app registration $1"
+    identity_app_id=$(az ad app create --display-name "$1" --query appId -o tsv)
+  fi
 
-sp_object_id=$(az ad sp show --id "$app_id" --query id -o tsv 2>/dev/null || true)
-if [ -z "$sp_object_id" ]; then
-  echo "Creating service principal for $sp_name"
-  sp_object_id=$(az ad sp create --id "$app_id" --query id -o tsv)
-fi
+  identity_sp_object_id=$(az ad sp show --id "$identity_app_id" --query id -o tsv 2>/dev/null || true)
+  if [ -z "$identity_sp_object_id" ]; then
+    echo "Creating service principal for $1"
+    identity_sp_object_id=$(az ad sp create --id "$identity_app_id" --query id -o tsv)
+  fi
+}
+
+# Two identities. The first provisions and deploys. The second only reads, for the Terraform
+# plan on pull requests: pull request code is not trusted with write access to anything
+ensure_identity "$sp_name"
+app_id=$identity_app_id
+sp_object_id=$identity_sp_object_id
+ensure_identity "$plan_sp_name"
+plan_app_id=$identity_app_id
+plan_sp_object_id=$identity_sp_object_id
 
 # The identity can only touch this project's two resource groups, and the state storage
 # account with a data-plane role. The groups and the account are created here because the
@@ -52,6 +67,11 @@ state_rg_scope="/subscriptions/$TF_VAR_subscription_id/resourceGroups/$state_rg"
 ensure_role "$sp_object_id" ServicePrincipal Contributor "$app_rg_scope"
 ensure_role "$sp_object_id" ServicePrincipal Contributor "$state_rg_scope"
 ensure_role "$sp_object_id" ServicePrincipal "$state_data_role" "$state_account_scope"
+
+# The plan identity can read the two resource groups and the state, nothing else
+ensure_role "$plan_sp_object_id" ServicePrincipal Reader "$app_rg_scope"
+ensure_role "$plan_sp_object_id" ServicePrincipal Reader "$state_rg_scope"
+ensure_role "$plan_sp_object_id" ServicePrincipal "$state_read_role" "$state_account_scope"
 
 # The person running the script needs the data role to run provision.sh locally
 signed_in_user=$(az ad signed-in-user show --query id -o tsv 2>/dev/null || true)
@@ -79,33 +99,35 @@ if [ "$gh_ready" = true ]; then
 fi
 subject_prefix="${sub_prefix:-repo:$repo}"
 
-# ensure_federated_credential <name> <subject>: adds the credential, or updates its subject
+# ensure_federated_credential <app id> <name> <subject>: adds the credential, or updates its
+# subject
 ensure_federated_credential() {
   credential="{
-  \"name\": \"$1\",
+  \"name\": \"$2\",
   \"issuer\": \"https://token.actions.githubusercontent.com\",
-  \"subject\": \"$2\",
+  \"subject\": \"$3\",
   \"audiences\": [\"api://AzureADTokenExchange\"]
 }"
-  current_subject=$(az ad app federated-credential list --id "$app_id" \
-    --query "[?name=='$1'] | [0].subject" -o tsv)
+  current_subject=$(az ad app federated-credential list --id "$1" \
+    --query "[?name=='$2'] | [0].subject" -o tsv)
   if [ -z "$current_subject" ]; then
-    echo "Adding federated credential $1 for $2"
-    az ad app federated-credential create --id "$app_id" --output none --parameters "$credential"
-  elif [ "$current_subject" != "$2" ]; then
-    echo "Updating federated credential $1 to $2"
-    az ad app federated-credential update --id "$app_id" --federated-credential-id "$1" \
+    echo "Adding federated credential $2 for $3"
+    az ad app federated-credential create --id "$1" --output none --parameters "$credential"
+  elif [ "$current_subject" != "$3" ]; then
+    echo "Updating federated credential $2 to $3"
+    az ad app federated-credential update --id "$1" --federated-credential-id "$2" \
       --output none --parameters "$credential"
   fi
 }
 
-# Provision and deploy run in the production environment. A pull request credential is not
-# created: no workflow uses one yet, and it would let any workflow on a PR of this repository
-# sign in with Contributor on the project's resource groups
-ensure_federated_credential github-production "$subject_prefix:environment:production"
+# Provision and deploy run in the production environment. The pull request checks sign in
+# as the read-only plan identity, only for pull requests from this repository (the workflow
+# never runs the plan for forks). The identity that can write has no pull request credential
+ensure_federated_credential "$app_id" github-production "$subject_prefix:environment:production"
+ensure_federated_credential "$plan_app_id" github-pull-request "$subject_prefix:pull_request"
 
-# Earlier versions trusted runs on main, and for a while pull requests. Nothing uses those
-# credentials now
+# Earlier versions trusted runs on main, and one intermediate version trusted pull requests
+# with the identity that can write. Nothing may use those credentials now
 for old_credential in github-main github-pull-request; do
   if [ -n "$(az ad app federated-credential list --id "$app_id" \
     --query "[?name=='$old_credential'] | [0].name" -o tsv)" ]; then
@@ -152,12 +174,14 @@ fi
 if [ "$gh_ready" = true ]; then
   echo "Setting repository variables on $repo"
   gh variable set ARM_CLIENT_ID --repo "$repo" --body "$app_id"
+  gh variable set ARM_PLAN_CLIENT_ID --repo "$repo" --body "$plan_app_id"
   gh variable set ARM_TENANT_ID --repo "$repo" --body "$tenant_id"
   gh variable set ARM_SUBSCRIPTION_ID --repo "$repo" --body "$TF_VAR_subscription_id"
 else
   echo
   echo "Add these repository variables on $repo (Settings > Secrets and variables > Actions > Variables):"
   echo "  ARM_CLIENT_ID=$app_id"
+  echo "  ARM_PLAN_CLIENT_ID=$plan_app_id"
   echo "  ARM_TENANT_ID=$tenant_id"
   echo "  ARM_SUBSCRIPTION_ID=$TF_VAR_subscription_id"
 fi
