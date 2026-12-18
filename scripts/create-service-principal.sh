@@ -114,11 +114,37 @@ for old_credential in github-main github-pull-request; do
   fi
 done
 
-# Create the production environment when it is missing. Existing environments are left
-# as they are, so required reviewers added later are kept
-if [ "$gh_ready" = true ] && ! gh api "repos/$repo/environments/production" >/dev/null 2>&1; then
-  echo "Creating the production environment on $repo"
-  gh api --method PUT "repos/$repo/environments/production" --silent
+# The production environment, which the credential above trusts. It only deploys from main:
+# without a branch rule, a workflow on any pushed branch that names the environment could sign
+# in with Contributor on the project's resource groups. Reviewers and a wait timer that
+# someone added to an existing environment are kept
+if [ "$gh_ready" = true ]; then
+  env_url="repos/$repo/environments/production"
+  env_policy='{"protected_branches":false,"custom_branch_policies":true}'
+  if ! gh api "$env_url" >/dev/null 2>&1; then
+    echo "Creating the production environment on $repo, restricted to main"
+    printf '{"deployment_branch_policy":%s}' "$env_policy" |
+      gh api --method PUT "$env_url" --input - --silent ||
+      { echo "Error: could not create the production environment on $repo" >&2; exit 1; }
+  elif [ "$(gh api "$env_url" --jq '.deployment_branch_policy.custom_branch_policies // false')" != true ]; then
+    echo "Restricting the production environment on $repo to main"
+    # Updating an environment replaces its settings, so send the current ones back with it
+    env_body=$(gh api "$env_url" --jq '{
+      wait_timer: ([.protection_rules[]? | select(.type == "wait_timer") | .wait_timer] | first // 0),
+      prevent_self_review: ([.protection_rules[]? | select(.type == "required_reviewers") | .prevent_self_review] | first // false),
+      reviewers: [.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]? | {type: .type, id: .reviewer.id}],
+      deployment_branch_policy: {protected_branches: false, custom_branch_policies: true}
+    }') || { echo "Error: could not read the production environment on $repo" >&2; exit 1; }
+    printf '%s' "$env_body" | gh api --method PUT "$env_url" --input - --silent ||
+      { echo "Error: could not restrict the production environment on $repo" >&2; exit 1; }
+  fi
+  env_branches=$(gh api "$env_url/deployment-branch-policies" --jq '.branch_policies[].name') ||
+    { echo "Error: could not read the branch rules of the production environment" >&2; exit 1; }
+  if ! printf '%s\n' "$env_branches" | grep -qx main; then
+    echo "Allowing deployments from main"
+    gh api --method POST "$env_url/deployment-branch-policies" -f name=main --silent ||
+      { echo "Error: could not add the main branch rule to the production environment" >&2; exit 1; }
+  fi
 fi
 
 # Set the repository variables with the GitHub CLI when it is signed in
