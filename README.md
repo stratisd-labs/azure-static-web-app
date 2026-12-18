@@ -228,7 +228,7 @@ On a new project, the first push after setting the variables runs both jobs only
 
 A badly formatted Terraform file, an invalid configuration or a shellcheck error fails the run.
 
-The plan reads the real state and is shown as one comment on the pull request, which is updated on each push (it is also in the run's summary). It never applies anything and takes no state lock, so it never blocks a deploy. The same plan runs locally with `sh scripts/plan.sh`. Until the project has been provisioned there is no state to read, and the comment says so instead of failing. The plan job is skipped until the repository variables are set, like the deploy workflow.
+The plan reads the real state and is shown as one comment on the pull request, which is updated on each push (it is also in the run's summary). It never applies anything and takes no state lock, so it never blocks a deploy. The same plan runs locally with `sh scripts/plan.sh`. Until the project has been provisioned there is no state to read, and the comment says so instead of failing. An Azure error (for example a missing role) is not mistaken for that: the plan fails and says why. The plan job is skipped until the repository variables are set, like the deploy workflow.
 
 **Pull requests from forks never sign in to Azure** and never run the plan: their code gets only the checks above.
 

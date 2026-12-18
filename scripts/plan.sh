@@ -11,10 +11,17 @@ set -e
 # shellcheck source=scripts/common.sh
 . ./scripts/common.sh
 
-# A project that has not been provisioned yet has no state to read
-if [ "$(az group exists --name "$app_resource_group" --subscription "$TF_VAR_subscription_id")" != "true" ] ||
-  ! az storage account show --name "$state_account" --resource-group "$state_rg" \
-    --subscription "$TF_VAR_subscription_id" >/dev/null 2>&1; then
+# A project that has not been provisioned yet has no state to read. Only a definite "no"
+# counts as not provisioned: every az call is captured with a plain assignment, so an Azure
+# error (a missing role, the wrong identity) stops the script instead of passing as "no"
+app_group_exists=$(az group exists --name "$app_resource_group" --subscription "$TF_VAR_subscription_id")
+state_group_exists=$(az group exists --name "$state_rg" --subscription "$TF_VAR_subscription_id")
+state_account_found=""
+if [ "$state_group_exists" = true ]; then
+  state_account_found=$(az storage account list --resource-group "$state_rg" \
+    --subscription "$TF_VAR_subscription_id" --query "[?name=='$state_account'].name" -o tsv)
+fi
+if [ "$app_group_exists" != true ] || [ -z "$state_account_found" ]; then
   echo "Not provisioned yet: the resource group or the state storage does not exist, so there is nothing to plan against. Run provision.sh first."
   exit 0
 fi
