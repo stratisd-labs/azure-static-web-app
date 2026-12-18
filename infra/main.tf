@@ -30,3 +30,13 @@ resource "azurerm_static_web_app" "main" {
   sku_size            = var.sku_tier
   tags                = local.tags
 }
+
+# Optional custom domain. It needs no role beyond Contributor on the resource group. The DNS
+# record is created outside Azure, see the custom_domain_dns_records output
+resource "azurerm_static_web_app_custom_domain" "main" {
+  count = var.custom_domain != "" ? 1 : 0
+
+  static_web_app_id = azurerm_static_web_app.main.id
+  domain_name       = var.custom_domain
+  validation_type   = var.custom_domain_validation
+}

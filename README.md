@@ -10,11 +10,13 @@ It provisions an [Azure Static Web App](https://learn.microsoft.com/azure/static
 infra/              Terraform for the Static Web App (it reads the resource group, which the scripts create)
 scripts/            provision.sh - runs Terraform; deploy.sh - builds (if needed) and deploys web/;
                     plan.sh - shows what provision.sh would change, without changing anything;
+                    preview.sh - deploys or deletes the preview environment of a pull request;
                     create-service-principal.sh - sets up the identity GitHub Actions uses;
                     common.sh - settings shared by all of them
 web/                The site itself (a placeholder page, a 404 page and staticwebapp.config.json to start with)
 .github/workflows/  provision-and-deploy.yml - provisions and deploys on push to main;
-                    pr-checks.yml - checks every pull request and shows the Terraform plan
+                    pr-checks.yml - checks every pull request and shows the Terraform plan;
+                    pr-preview.yml - gives each pull request a preview environment
 .vscode/tasks.json  A task for each script
 ```
 
@@ -50,10 +52,23 @@ The other variables can be changed the same way:
 | `location`        | `westeurope` | Azure region for all resources                   |
 | `location_short`  | `weu`        | Short region code used in resource names         |
 | `sku_tier`        | `Free`       | Static Web App SKU (`Free` or `Standard`)        |
+| `custom_domain`   |              | Optional custom domain, such as `www.example.com` (see below) |
+| `custom_domain_validation` | `cname-delegation` | `cname-delegation` for a subdomain, `dns-txt-token` for an apex domain |
 | `owner`           |              | Owner tag on the resources (see below)           |
 | `tags`            | `{}`         | Extra tags merged onto the default tags          |
 
 > If you change `location`, also update `location_short` to match the new region.
+
+`sku_tier` accepts only `Free` or `Standard`. Terraform rejects anything else (for example `Basic`) with a clear message at `plan` and `apply`, before it calls Azure. `terraform validate` does not check variable values, so it passes either way.
+
+#### Custom domain
+
+Set `custom_domain` (in `variables.tf`, like `project`) to attach your own domain. It is empty by default, and then nothing changes. With it set, Terraform adds the domain to the Static Web App, and the `custom_domain_dns_records` output lists the DNS record to create at your DNS provider:
+
+- **A subdomain** such as `www.example.com` (`custom_domain_validation = "cname-delegation"`, the default): a `CNAME` from the domain to the app's default host name. Azure checks it when the domain is added, so create the record first, then apply.
+- **An apex domain** such as `example.com` (`custom_domain_validation = "dns-txt-token"`): a `TXT` record with the validation token, and an `ALIAS` (also called `ANAME`) record to the default host name. Which record types you can create depends on your DNS provider. The token appears in the output after the first apply.
+
+The custom domain needs no role beyond Contributor on the app resource group, which the identity that provisions already has. Previews do not use the custom domain. The Free plan allows 2 custom domains, the Standard plan 6.
 
 `owner` is taken from `RESOURCE_OWNER` (in `.env` or as a GitHub variable). The tag is left out when it is empty.
 
@@ -176,10 +191,10 @@ sh scripts/create-service-principal.sh
 
 You need rights to create app registrations in Entra ID and to assign roles on the subscription. The script:
 
-- creates two app registrations and service principals: `sp-<project>-github`, which provisions and deploys, and `sp-<project>-github-plan`, which only reads and is used for the plan on pull requests
+- creates two app registrations and service principals: `sp-<project>-github`, which provisions and deploys, and `sp-<project>-github-plan`, the pull request identity, which reads and manages previews but can't change anything else
 - registers the `Microsoft.Web` and `Microsoft.Storage` resource providers, which the identity can't do itself
 - creates the app and state resource groups and the state storage account
-- gives `sp-<project>-github` Contributor on those two resource groups **only**, and `Storage Blob Data Contributor` on the state account. It gives `sp-<project>-github-plan` Reader on the two groups and `Storage Blob Data Reader` on the state account. It has no role on the subscription, so a leaked workflow can't touch anything else in it
+- gives `sp-<project>-github` Contributor on those two resource groups **only**, and `Storage Blob Data Contributor` on the state account. It gives `sp-<project>-github-plan` Reader on the two groups, `Storage Blob Data Reader` on the state account, and a custom role `swa-preview-deployer-<project>-<environment>-<location_short>-<suffix>` on the app resource group (the name is unique in the tenant; it can read the Static Web App and its deployment token and delete preview environments, nothing more). It has no role on the subscription, so a leaked workflow can't touch anything else in it
 - adds a federated credential for the `production` environment to `sp-<project>-github`, and one for pull requests of this repository to `sp-<project>-github-plan` only (the plan in the pull request checks, below). The identity that can write has no pull request credential, and a re-run removes one from it if an earlier version added it. The repository is taken from the `origin` remote (set `GITHUB_REPOSITORY=<owner>/<repo>` in the environment or `.env` to override). When the GitHub CLI is signed in, the subject format is read from GitHub, so repositories whose tokens use immutable IDs (`repo:<owner>@<id>/<repo>@<id>`) work too, and an existing credential with the wrong subject is updated
 - creates the `production` environment if it is missing and the GitHub CLI is signed in, and restricts it to deployments from `main`. It applies the same rule to an existing environment and keeps its reviewers
 - sets `ARM_CLIENT_ID`, `ARM_PLAN_CLIENT_ID`, `ARM_TENANT_ID` and `ARM_SUBSCRIPTION_ID` as repository variables if the [GitHub CLI](https://cli.github.com/) is installed and signed in, otherwise prints them to add by hand
@@ -193,7 +208,7 @@ A project made from an earlier version of the template had the identity as Contr
 1. Merge the template's changes into the project, but **don't push them to `main` yet**: the workflow would run in the `production` environment before its credential exists.
 2. Run `sh scripts/create-service-principal.sh` with an account that may assign roles. It adds everything listed above (including the `main`-only rule on the `production` environment), then removes the subscription-wide Contributor role and the `main` credential. Nothing else is deleted.
 3. Run `sh scripts/provision.sh` once, locally (the workflow on `main` is still the old one, and its credential is gone after step 2). It turns shared-key access off on the state account and soft delete on, and Terraform stops managing the resource group. It does this **without deleting it**: the state forgets the group, and the group and the Static Web App stay as they are.
-4. Push to `main`. Step 2 also created the read-only plan identity and set `ARM_PLAN_CLIENT_ID`, so pull requests get the plan from then on.
+4. Push to `main`. Step 2 also created the pull request identity and set `ARM_PLAN_CLIENT_ID`, so pull requests get the plan and a preview from then on.
 
 If the project also uses other resource groups with this service principal, give it a role on them before step 2, because step 2 removes its access to the rest of the subscription.
 
@@ -204,7 +219,7 @@ These live in **Settings → Secrets and variables → Actions → Variables**. 
 | Name                      | Value                                                 |
 | ------------------------- | ----------------------------------------------------- |
 | `ARM_CLIENT_ID`           | Application (client) ID of the service principal      |
-| `ARM_PLAN_CLIENT_ID`      | Application (client) ID of the read-only plan identity |
+| `ARM_PLAN_CLIENT_ID`      | Application (client) ID of the pull request identity |
 | `ARM_TENANT_ID`           | Tenant ID (`az account show --query tenantId -o tsv`) |
 | `ARM_SUBSCRIPTION_ID`     | Subscription to deploy into                           |
 | `RESOURCE_OWNER`          | Optional, value of the `owner` tag                    |
@@ -232,11 +247,25 @@ The plan reads the real state and is shown as one comment on the pull request, w
 
 **Pull requests from forks never sign in to Azure** and never run the plan: their code gets only the checks above.
 
-**The plan signs in as a separate, read-only identity** (`sp-<project>-github-plan`: Reader on the two resource groups, `Storage Blob Data Reader` on the state), not as the one that provisions and deploys. Pull request code can run during a plan (a Terraform `external` data source or `local-exec` runs commands), so that identity cannot change anything. Because it only reads, the plan compares your change with the state recorded by the last provision and does **not** refresh it from Azure: it shows what your change would do, and does not show drift made outside Terraform. The plan job is skipped until `ARM_PLAN_CLIENT_ID` is set.
+**Pull requests sign in as a separate identity** (`sp-<project>-github-plan`), not as the one that provisions and deploys. For the plan it only reads: Reader on the two resource groups and `Storage Blob Data Reader` on the state. Pull request code can run during a plan (a Terraform `external` data source or `local-exec` runs commands), so the identity cannot change your infrastructure. Because it only reads, the plan compares your change with the state recorded by the last provision and does **not** refresh it from Azure: it shows what your change would do, and does not show drift made outside Terraform. The plan job is skipped until `ARM_PLAN_CLIENT_ID` is set.
 
-What read access still gives pull request code: the state, which holds the Static Web App's deployment token (a secret that can publish to the site). So only give write access to people you would trust with it, and review changes to `.github/workflows/` and `infra/` before relying on a plan. For stronger isolation, run the plan in a GitHub environment that needs a reviewer's approval, and trust that environment's credential instead of the pull request one.
+What this identity can still reach, so know it before you give anyone write access: the state, which holds the Static Web App's deployment token, and, for previews (below), the token itself through a custom role. The token is a secret that can publish to the site, production included. A pull request's code can use it, so only give write access to people you would trust with that, and review changes to `.github/workflows/` and `infra/` before relying on a plan or a preview. For stronger isolation, run these jobs in a GitHub environment that needs a reviewer's approval, and trust that environment's credential instead of the pull request one.
 
 The comment and the run summary are public on a public repository, so the plan is cleaned before it is shown: every GUID (subscription, tenant and client IDs) and the `owner` tag value are replaced. Resource names and the plan's changes are shown. The raw log is not printed in the run.
+
+### Previews
+
+`pr-preview.yml` gives every pull request from this repository its own preview of the site, in a [Static Web Apps preview environment](https://learn.microsoft.com/azure/static-web-apps/preview-environments) named `pr<number>`:
+
+- **Opening the pull request** deploys the preview and posts its URL on the pull request, once.
+- **Each push** deploys to the same preview, at the same URL, and posts nothing again.
+- **Closing or merging** deletes the preview environment, and the comment is changed to say so.
+
+Pull requests from forks get no preview and no Azure sign-in. The production site is never touched: the preview script refuses the production environment, and a preview is a separate environment with its own URL. The workflow is skipped until `ARM_PLAN_CLIENT_ID` is set, and it is skipped in the template repository itself, which is never provisioned.
+
+The same scripts run locally: `sh scripts/preview.sh deploy pr12` prints the preview URL, and `sh scripts/preview.sh delete pr12` removes it. The name is letters and digits only, 16 characters at most.
+
+Previews count against a limit: the **Free plan allows 3 preview environments at once**, the Standard plan 10 ([quotas](https://learn.microsoft.com/azure/static-web-apps/quotas)). With more open pull requests than that, the next preview fails to deploy until one is closed. The pull request identity can deploy to previews because it has a custom role that reads the deployment token. That adds no access it did not already have, because the same token is in the state, which the identity reads for the plan; see above for what it means. If you do not want previews, leave the workflow out or set no `ARM_PLAN_CLIENT_ID` (which also turns the plan off). Custom domains do not work with preview environments.
 
 ## Tearing down
 

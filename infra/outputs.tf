@@ -8,3 +8,27 @@ output "deployment_token" {
   value       = azurerm_static_web_app.main.api_key
   sensitive   = true
 }
+
+output "custom_domain_dns_records" {
+  description = "DNS records to create at your DNS provider for the custom domain. Empty when no custom domain is set."
+  value = var.custom_domain == "" ? [] : (
+    var.custom_domain_validation == "cname-delegation" ? [
+      {
+        type  = "CNAME"
+        name  = var.custom_domain
+        value = azurerm_static_web_app.main.default_host_name
+      }
+      ] : [
+      {
+        type  = "TXT"
+        name  = var.custom_domain
+        value = azurerm_static_web_app_custom_domain.main[0].validation_token
+      },
+      {
+        type  = "ALIAS (also called ANAME)"
+        name  = var.custom_domain
+        value = azurerm_static_web_app.main.default_host_name
+      }
+    ]
+  )
+}

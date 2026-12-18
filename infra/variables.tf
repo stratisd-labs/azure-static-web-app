@@ -37,6 +37,28 @@ variable "sku_tier" {
   description = "Static Web App SKU tier (Free or Standard)."
   type        = string
   default     = "Free"
+
+  validation {
+    condition     = contains(["Free", "Standard"], var.sku_tier)
+    error_message = "sku_tier must be \"Free\" or \"Standard\"."
+  }
+}
+
+variable "custom_domain" {
+  description = "Optional custom domain to attach to the Static Web App, such as www.example.com. Empty means none."
+  type        = string
+  default     = ""
+}
+
+variable "custom_domain_validation" {
+  description = "How Azure checks that you own the custom domain: cname-delegation for a subdomain such as www.example.com, dns-txt-token for an apex domain such as example.com."
+  type        = string
+  default     = "cname-delegation"
+
+  validation {
+    condition     = contains(["cname-delegation", "dns-txt-token"], var.custom_domain_validation)
+    error_message = "custom_domain_validation must be \"cname-delegation\" or \"dns-txt-token\"."
+  }
 }
 
 variable "tags" {
