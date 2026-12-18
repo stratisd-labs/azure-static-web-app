@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # Shared setup for the scripts in this folder. Sourced from the repository root.
 
 # Load .env and export its values so Terraform and the Azure CLI can see them

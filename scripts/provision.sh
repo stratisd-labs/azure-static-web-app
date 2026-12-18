@@ -10,6 +10,16 @@ set -e
 ensure_app_resource_group
 ensure_state_storage
 
+# The provider doesn't register resource providers (the GitHub identity may not do it), so
+# register them locally, where the signed-in user usually can. In CI,
+# create-service-principal.sh has already done it
+if [ "$CI" != "true" ]; then
+  for namespace in Microsoft.Web Microsoft.Storage; do
+    az provider register --subscription "$TF_VAR_subscription_id" --namespace "$namespace" --wait ||
+      echo "Warning: could not register $namespace; ask an owner of the subscription to" >&2
+  done
+fi
+
 # Locally, the signed-in user needs the data role too, because the state is read and
 # written with Entra ID sign-in and not with a storage key. Assigning it needs the rights
 # to assign roles; without them, ask an owner to assign it

@@ -72,12 +72,14 @@ With a build step, the deploy script also copies `staticwebapp.config.json`, `40
 
 | Header                      | Value                                                       |
 | --------------------------- | ----------------------------------------------------------- |
-| `Strict-Transport-Security` | `max-age=31536000; includeSubDomains`                       |
+| `Strict-Transport-Security` | `max-age=31536000`                                          |
 | `Content-Security-Policy`   | Only the site's own files; no inline scripts or styles; no framing |
 | `X-Content-Type-Options`    | `nosniff`                                                   |
 | `Referrer-Policy`           | `strict-origin-when-cross-origin`                           |
 | `X-Frame-Options`           | `DENY` (and `frame-ancestors 'none'` in the policy)         |
 | `Permissions-Policy`        | Camera, microphone, geolocation and other sensors off       |
+
+HSTS leaves out `includeSubDomains` on purpose: on a custom apex domain it would force HTTPS on every subdomain of it. Add it to the header once you know all of them support HTTPS.
 
 An unknown path returns `web/404.html` with status 404.
 
@@ -135,7 +137,7 @@ Run from the repository root, or use the **Provision Azure infrastructure** VS C
 sh scripts/provision.sh
 ```
 
-The script creates the resource groups and the state storage if needed, runs `terraform init` against the state and then `terraform apply`. The app resource group is created by the script, not by Terraform: Terraform only reads it. The script keeps the `project`, `environment`, `managed_by` and `owner` tags on it. The `tags` variable applies to the Static Web App. Locally it asks for confirmation before applying. After `apply`, the site URL is shown in the `default_hostname` output.
+The script registers the `Microsoft.Web` and `Microsoft.Storage` resource providers when you run it locally (it needs the right to, otherwise ask an owner), creates the resource groups and the state storage if needed, runs `terraform init` against the state and then `terraform apply`. The app resource group is created by the script, not by Terraform: Terraform only reads it. The script keeps the `project`, `environment`, `managed_by` and `owner` tags on it. The `tags` variable applies to the Static Web App. Locally it asks for confirmation before applying. After `apply`, the site URL is shown in the `default_hostname` output.
 
 ### 6. Deploy the site
 
@@ -188,7 +190,7 @@ A project made from an earlier version of the template had the identity as Contr
 
 1. Merge the template's changes into the project, but **don't push them to `main` yet**: the workflow would run in the `production` environment before its credential exists.
 2. Run `sh scripts/create-service-principal.sh` with an account that may assign roles. It adds everything listed above, then removes the subscription-wide Contributor role and the `main` credential. Nothing else is deleted.
-3. Run `sh scripts/provision.sh` once, locally or from the workflow. It turns shared-key access off on the state account and soft delete on, and Terraform stops managing the resource group. It does this **without deleting it**: the state forgets the group, and the group and the Static Web App stay as they are.
+3. Run `sh scripts/provision.sh` once, locally (the workflow on `main` is still the old one, and its credential is gone after step 2). It turns shared-key access off on the state account and soft delete on, and Terraform stops managing the resource group. It does this **without deleting it**: the state forgets the group, and the group and the Static Web App stay as they are.
 4. Push to `main`.
 
 If the project also uses other resource groups with this service principal, give it a role on them before step 2, because step 2 removes its access to the rest of the subscription.
