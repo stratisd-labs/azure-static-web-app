@@ -43,10 +43,11 @@ jobs:
     name: Terraform plan
     needs: checks
     # Only for pull requests from this repository: a fork's code must never run with Azure
-    # access. Skipped until the repository variables are set, like the deploy workflow
+    # access. Skipped until the repository variables are set, like the deploy workflow.
+    # Signs in as the read-only plan identity, never as the one that provisions and deploys
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      vars.ARM_CLIENT_ID != ''
+      vars.ARM_PLAN_CLIENT_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -64,7 +65,7 @@ jobs:
 
       - uses: azure/login@v2
         with:
-          client-id: ${{ vars.ARM_CLIENT_ID }}
+          client-id: ${{ vars.ARM_PLAN_CLIENT_ID }}
           tenant-id: ${{ vars.ARM_TENANT_ID }}
           subscription-id: ${{ vars.ARM_SUBSCRIPTION_ID }}
 
@@ -75,7 +76,7 @@ jobs:
         run: sh scripts/plan.sh > "$RUNNER_TEMP/plan.log" 2>&1
         env:
           ARM_USE_OIDC: "true"
-          ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
+          ARM_CLIENT_ID: ${{ vars.ARM_PLAN_CLIENT_ID }}
           ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
           ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
           RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
@@ -84,13 +85,22 @@ jobs:
           TFSTATE_CONTAINER: ${{ vars.TFSTATE_CONTAINER }}
           TFSTATE_KEY: ${{ vars.TFSTATE_KEY }}
 
-      # One comment per pull request, found by its marker and updated on each push
+      # One comment per pull request, found by its marker and updated on each push. The
+      # comment and the run summary are public on a public repository, so the plan is cleaned
+      # first: every GUID (subscription, tenant, client IDs) and the owner tag are replaced.
+      # The raw log is never printed
       - name: Show the plan on the pull request
         env:
           GH_TOKEN: ${{ github.token }}
           PLAN_OUTCOME: ${{ steps.plan.outcome }}
+          RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
         run: |
-          log="$RUNNER_TEMP/plan.log"
+          sed -E 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<id>/g' \
+            "$RUNNER_TEMP/plan.log" |
+            awk 'BEGIN { owner = ENVIRON["RESOURCE_OWNER"] }
+              { while (owner != "" && (i = index($0, owner)) > 0) $0 = substr($0, 1, i - 1) "<owner>" substr($0, i + length(owner)); print }' \
+            > "$RUNNER_TEMP/plan-clean.log"
+          log="$RUNNER_TEMP/plan-clean.log"
           if [ "$PLAN_OUTCOME" = success ]; then
             summary=$(grep -E '^(Plan:|No changes\.|Not provisioned yet)' "$log" | tail -n 1 || true)
             summary="${summary:-Plan finished.}"

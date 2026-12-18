@@ -79,6 +79,9 @@ state_retention_days=14
 # Role that lets an identity read and write the state with Entra ID sign-in
 state_data_role="Storage Blob Data Contributor"
 
+# Role that lets an identity only read the state (the pull request plan)
+state_read_role="Storage Blob Data Reader"
+
 # retry <attempts> <seconds> <command...>: new identities and role assignments can take
 # a while to replicate, so try again a few times before giving up
 retry() {

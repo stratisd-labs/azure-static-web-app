@@ -176,13 +176,13 @@ sh scripts/create-service-principal.sh
 
 You need rights to create app registrations in Entra ID and to assign roles on the subscription. The script:
 
-- creates the app registration and service principal `sp-<project>-github`
+- creates two app registrations and service principals: `sp-<project>-github`, which provisions and deploys, and `sp-<project>-github-plan`, which only reads and is used for the plan on pull requests
 - registers the `Microsoft.Web` and `Microsoft.Storage` resource providers, which the identity can't do itself
 - creates the app and state resource groups and the state storage account
-- gives the service principal Contributor on those two resource groups **only**, and `Storage Blob Data Contributor` on the state account. It has no role on the subscription, so a leaked workflow can't touch anything else in it
-- adds two federated credentials: one for the `production` environment (provision and deploy) and one for pull requests of this repository (the plan in the pull request checks, below). The repository is taken from the `origin` remote (set `GITHUB_REPOSITORY=<owner>/<repo>` in the environment or `.env` to override). When the GitHub CLI is signed in, the subject format is read from GitHub, so repositories whose tokens use immutable IDs (`repo:<owner>@<id>/<repo>@<id>`) work too, and an existing credential with the wrong subject is updated
+- gives `sp-<project>-github` Contributor on those two resource groups **only**, and `Storage Blob Data Contributor` on the state account. It gives `sp-<project>-github-plan` Reader on the two groups and `Storage Blob Data Reader` on the state account. It has no role on the subscription, so a leaked workflow can't touch anything else in it
+- adds a federated credential for the `production` environment to `sp-<project>-github`, and one for pull requests of this repository to `sp-<project>-github-plan` only (the plan in the pull request checks, below). The identity that can write has no pull request credential, and a re-run removes one from it if an earlier version added it. The repository is taken from the `origin` remote (set `GITHUB_REPOSITORY=<owner>/<repo>` in the environment or `.env` to override). When the GitHub CLI is signed in, the subject format is read from GitHub, so repositories whose tokens use immutable IDs (`repo:<owner>@<id>/<repo>@<id>`) work too, and an existing credential with the wrong subject is updated
 - creates the `production` environment if it is missing and the GitHub CLI is signed in, and restricts it to deployments from `main`. It applies the same rule to an existing environment and keeps its reviewers
-- sets `ARM_CLIENT_ID`, `ARM_TENANT_ID` and `ARM_SUBSCRIPTION_ID` as repository variables if the [GitHub CLI](https://cli.github.com/) is installed and signed in, otherwise prints them to add by hand
+- sets `ARM_CLIENT_ID`, `ARM_PLAN_CLIENT_ID`, `ARM_TENANT_ID` and `ARM_SUBSCRIPTION_ID` as repository variables if the [GitHub CLI](https://cli.github.com/) is installed and signed in, otherwise prints them to add by hand
 
 It reuses whatever already exists, so it is safe to run again.
 
@@ -193,7 +193,7 @@ A project made from an earlier version of the template had the identity as Contr
 1. Merge the template's changes into the project, but **don't push them to `main` yet**: the workflow would run in the `production` environment before its credential exists.
 2. Run `sh scripts/create-service-principal.sh` with an account that may assign roles. It adds everything listed above (including the `main`-only rule on the `production` environment), then removes the subscription-wide Contributor role and the `main` credential. Nothing else is deleted.
 3. Run `sh scripts/provision.sh` once, locally (the workflow on `main` is still the old one, and its credential is gone after step 2). It turns shared-key access off on the state account and soft delete on, and Terraform stops managing the resource group. It does this **without deleting it**: the state forgets the group, and the group and the Static Web App stay as they are.
-4. Push to `main`. Step 2 also added the pull request credential, so pull requests get the plan from then on.
+4. Push to `main`. Step 2 also created the read-only plan identity and set `ARM_PLAN_CLIENT_ID`, so pull requests get the plan from then on.
 
 If the project also uses other resource groups with this service principal, give it a role on them before step 2, because step 2 removes its access to the rest of the subscription.
 
@@ -204,6 +204,7 @@ These live in **Settings → Secrets and variables → Actions → Variables**. 
 | Name                      | Value                                                 |
 | ------------------------- | ----------------------------------------------------- |
 | `ARM_CLIENT_ID`           | Application (client) ID of the service principal      |
+| `ARM_PLAN_CLIENT_ID`      | Application (client) ID of the read-only plan identity |
 | `ARM_TENANT_ID`           | Tenant ID (`az account show --query tenantId -o tsv`) |
 | `ARM_SUBSCRIPTION_ID`     | Subscription to deploy into                           |
 | `RESOURCE_OWNER`          | Optional, value of the `owner` tag                    |
@@ -227,11 +228,15 @@ On a new project, the first push after setting the variables runs both jobs only
 
 A badly formatted Terraform file, an invalid configuration or a shellcheck error fails the run.
 
-The plan reads the real state and the Azure resources and is shown as one comment on the pull request, which is updated on each push (it is also in the run's summary). It never applies anything and takes no state lock, so it never blocks a deploy. The same plan runs locally with `sh scripts/plan.sh`. Until the project has been provisioned there is no state to read, and the comment says so instead of failing. The plan job is skipped until the repository variables are set, like the deploy workflow.
+The plan reads the real state and is shown as one comment on the pull request, which is updated on each push (it is also in the run's summary). It never applies anything and takes no state lock, so it never blocks a deploy. The same plan runs locally with `sh scripts/plan.sh`. Until the project has been provisioned there is no state to read, and the comment says so instead of failing. The plan job is skipped until the repository variables are set, like the deploy workflow.
 
 **Pull requests from forks never sign in to Azure** and never run the plan: their code gets only the checks above.
 
-The plan signs in with the pull request credential, which has the same access as the `production` one: Contributor on the project's resource groups and access to the state, because a plan has to read both. Any workflow that runs on a pull request from a branch of this repository can use it, so only give write access to people you would trust with that, and review changes to `.github/workflows/` and `infra/` before running them. Terraform needs `ARM_USE_OIDC` and the repository variables listed above, nothing else.
+**The plan signs in as a separate, read-only identity** (`sp-<project>-github-plan`: Reader on the two resource groups, `Storage Blob Data Reader` on the state), not as the one that provisions and deploys. Pull request code can run during a plan (a Terraform `external` data source or `local-exec` runs commands), so that identity cannot change anything. Because it only reads, the plan compares your change with the state recorded by the last provision and does **not** refresh it from Azure: it shows what your change would do, and does not show drift made outside Terraform. The plan job is skipped until `ARM_PLAN_CLIENT_ID` is set.
+
+What read access still gives pull request code: the state, which holds the Static Web App's deployment token (a secret that can publish to the site). So only give write access to people you would trust with it, and review changes to `.github/workflows/` and `infra/` before relying on a plan. For stronger isolation, run the plan in a GitHub environment that needs a reviewer's approval, and trust that environment's credential instead of the pull request one.
+
+The comment and the run summary are public on a public repository, so the plan is cleaned before it is shown: every GUID (subscription, tenant and client IDs) and the `owner` tag value are replaced. Resource names and the plan's changes are shown. The raw log is not printed in the run.
 
 ## Tearing down
 

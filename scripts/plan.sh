@@ -4,6 +4,8 @@ set -e
 # Shows what provision.sh would change, without changing anything: it reads the real state
 # and the Azure resources and prints the Terraform plan. Nothing is created and nothing is
 # applied. The state lock is not taken, so a plan never blocks a deploy or another plan.
+# It needs read access only (Reader on the resource groups and Storage Blob Data Reader on the
+# state), which is all the identity the pull request checks sign in as has.
 # Locally it signs in with your `az login` session, like the other scripts
 
 # shellcheck source=scripts/common.sh
@@ -32,4 +34,7 @@ terraform -chdir=infra init -input=false -reconfigure \
   -backend-config="key=$state_key" \
   -backend-config="subscription_id=$TF_VAR_subscription_id"
 
-terraform -chdir=infra plan -input=false -lock=false -no-color
+# The plan compares the configuration with the recorded state and does not refresh it from
+# Azure: reading the Static Web App needs more than read access, and the pull request plan
+# runs with read-only access
+terraform -chdir=infra plan -input=false -lock=false -refresh=false -no-color
