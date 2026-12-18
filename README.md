@@ -11,7 +11,7 @@ infra/              Terraform for the Static Web App (it reads the resource grou
 scripts/            provision.sh - runs Terraform; deploy.sh - builds (if needed) and deploys web/;
                     create-service-principal.sh - sets up the identity GitHub Actions uses;
                     common.sh - settings shared by all of them
-web/                The site itself (a placeholder index.html to start with)
+web/                The site itself (a placeholder page, a 404 page and staticwebapp.config.json to start with)
 .github/workflows/  provision-and-deploy.yml - provisions and deploys on push to main
 .vscode/tasks.json  A task for each script
 ```
@@ -63,6 +63,36 @@ Put your site in `web/`. The included `web/index.html` is only a placeholder.
 
 - **Plain static site:** put the HTML, CSS, JS and assets directly in `web/`. They are deployed as-is.
 - **Site with a build step** (Vite, React, etc.): add a `web/package.json` with a `build` script that outputs to `web/dist/`. The deploy script runs `npm ci` and `npm run build`, then deploys `web/dist/`.
+
+With a build step, the deploy script also copies `staticwebapp.config.json`, `404.html` and `styles.css` from `web/` into `web/dist/` unless the build already produced a file with that name, so the defaults below are deployed either way and your own version wins. A framework with a `public/` folder (Vite, for example) can keep its own copies there.
+
+#### Site defaults
+
+`web/staticwebapp.config.json` is the [Static Web Apps configuration](https://learn.microsoft.com/azure/static-web-apps/configuration). It ships with:
+
+| Header                      | Value                                                       |
+| --------------------------- | ----------------------------------------------------------- |
+| `Strict-Transport-Security` | `max-age=31536000; includeSubDomains`                       |
+| `Content-Security-Policy`   | Only the site's own files; no inline scripts or styles; no framing |
+| `X-Content-Type-Options`    | `nosniff`                                                   |
+| `Referrer-Policy`           | `strict-origin-when-cross-origin`                           |
+| `X-Frame-Options`           | `DENY` (and `frame-ancestors 'none'` in the policy)         |
+| `Permissions-Policy`        | Camera, microphone, geolocation and other sensors off       |
+
+An unknown path returns `web/404.html` with status 404.
+
+The content security policy is strict on purpose, which is why the placeholder page keeps its CSS in `styles.css` and not in a `<style>` block. When your site needs more (a font or script from a CDN, an inline script), widen the matching directive in `Content-Security-Policy` instead of removing the header, for example `script-src 'self' https://cdn.example.com`.
+
+**Single-page apps.** A single-page app handles its own routes, so every path that is not a file should serve `index.html`. That is off by default, because it would hide the 404 page. To turn it on, add this to `staticwebapp.config.json`:
+
+```json
+"navigationFallback": {
+  "rewrite": "/index.html",
+  "exclude": ["/assets/*", "/*.{css,js,png,jpg,gif,svg,ico,json,webmanifest}"]
+}
+```
+
+Adjust `exclude` to the folders your build writes assets to, so that a missing asset still returns a 404 and not the app.
 
 ### 3. Terraform state storage
 
