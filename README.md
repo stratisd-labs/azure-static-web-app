@@ -265,7 +265,7 @@ Pull requests from forks get no preview and no Azure sign-in. The production sit
 
 The same scripts run locally: `sh scripts/preview.sh deploy pr12` prints the preview URL, and `sh scripts/preview.sh delete pr12` removes it. The name is letters and digits only, 16 characters at most.
 
-Previews count against a limit: the **Free plan allows 3 preview environments at once**, the Standard plan 10 ([quotas](https://learn.microsoft.com/azure/static-web-apps/quotas)). With more open pull requests than that, the next preview fails to deploy until one is closed. The pull request identity can deploy to previews because it has a custom role that reads the deployment token; see above for what that means. Custom domains do not work with preview environments.
+Previews count against a limit: the **Free plan allows 3 preview environments at once**, the Standard plan 10 ([quotas](https://learn.microsoft.com/azure/static-web-apps/quotas)). With more open pull requests than that, the next preview fails to deploy until one is closed. The pull request identity can deploy to previews because it has a custom role that reads the deployment token. That adds no access it did not already have, because the same token is in the state, which the identity reads for the plan; see above for what it means. If you do not want previews, leave the workflow out or set no `ARM_PLAN_CLIENT_ID` (which also turns the plan off). Custom domains do not work with preview environments.
 
 ## Tearing down
 
