@@ -82,11 +82,7 @@ ensure_role "$plan_sp_object_id" ServicePrincipal "$state_read_role" "$state_acc
 # app resource group, so the name is as specific as the resources: the same project in another
 # subscription (the suffix comes from it), environment or region gets its own role
 preview_role="swa-preview-deployer-$project-$environment-$location_short-$state_suffix"
-preview_role_found=$(az role definition list --custom-role-only true --name "$preview_role" \
-  --subscription "$TF_VAR_subscription_id" --query "[0].roleName" -o tsv)
-if [ -z "$preview_role_found" ]; then
-  echo "Creating the custom role $preview_role"
-  az role definition create --output none --role-definition "{
+preview_role_json="{
   \"Name\": \"$preview_role\",
   \"IsCustom\": true,
   \"Description\": \"Deploy to and delete preview environments of the Static Web App of $project\",
@@ -98,6 +94,15 @@ if [ -z "$preview_role_found" ]; then
   ],
   \"AssignableScopes\": [\"$app_rg_scope\"]
 }"
+preview_role_found=$(az role definition list --custom-role-only true --name "$preview_role" \
+  --scope "$app_rg_scope" --query "[0].roleName" -o tsv)
+if [ -z "$preview_role_found" ]; then
+  echo "Creating the custom role $preview_role"
+  az role definition create --output none --role-definition "$preview_role_json"
+else
+  # Keeps the role's actions in step with this version of the template on every re-run
+  echo "Updating the custom role $preview_role"
+  az role definition update --output none --role-definition "$preview_role_json"
 fi
 ensure_role "$plan_sp_object_id" ServicePrincipal "$preview_role" "$app_rg_scope"
 

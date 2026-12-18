@@ -25,6 +25,12 @@ concurrency:
 permissions:
   contents: read
 
+# The default shell for a run step is bash -e, without pipefail: a failing command at the start
+# of a pipe would be ignored. Naming bash turns pipefail on
+defaults:
+  run:
+    shell: bash
+
 jobs:
   deploy:
     name: Deploy the preview
@@ -61,7 +67,9 @@ jobs:
       - name: Deploy the preview
         id: preview
         run: |
-          sh scripts/preview.sh deploy "pr$PR_NUMBER" | tee "$RUNNER_TEMP/preview.log"
+          # No pipe: a failed deploy must fail this step, and its last line is the URL
+          sh scripts/preview.sh deploy "pr$PR_NUMBER" > "$RUNNER_TEMP/preview.log"
+          cat "$RUNNER_TEMP/preview.log"
           echo "url=$(tail -n 1 "$RUNNER_TEMP/preview.log")" >> "$GITHUB_OUTPUT"
         env:
           ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
@@ -74,9 +82,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PREVIEW_URL: ${{ steps.preview.outputs.url }}
         run: |
-          existing=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- swa-preview -->"))) | .id' |
-            tail -n 1)
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- swa-preview -->"))) | .id')
+          existing=$(printf '%s\n' "$ids" | tail -n 1)
           if [ -z "$existing" ]; then
             gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
               -f body="<!-- swa-preview -->
@@ -119,9 +127,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          existing=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- swa-preview -->"))) | .id' |
-            tail -n 1)
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- swa-preview -->"))) | .id')
+          existing=$(printf '%s\n' "$ids" | tail -n 1)
           if [ -n "$existing" ]; then
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" \
               -f body="<!-- swa-preview -->

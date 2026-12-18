@@ -18,6 +18,12 @@ permissions:
   id-token: write
   contents: read
 
+# The default shell for a run step is bash -e, without pipefail: a failing command at the start
+# of a pipe would be ignored. Naming bash turns pipefail on
+defaults:
+  run:
+    shell: bash
+
 jobs:
   changes:
     name: Detect changes
