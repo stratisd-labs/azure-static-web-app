@@ -124,12 +124,12 @@ jobs:
         run: |
           pr=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
             --json baseRefName,headRefOid,isCrossRepository)
-          if [ "$(jq -r .isCrossRepository <<<"$pr")" = true ]; then
+          if [ "$(printf '%s' "$pr" | jq -r .isCrossRepository)" = true ]; then
             echo "::error::Fork PRs are not reviewed: their checkout would run with this repo's secrets."
             exit 1
           fi
-          echo "base=$(jq -r .baseRefName <<<"$pr")" >> "$GITHUB_OUTPUT"
-          echo "head=$(jq -r .headRefOid <<<"$pr")" >> "$GITHUB_OUTPUT"
+          echo "base=$(printf '%s' "$pr" | jq -r .baseRefName)" >> "$GITHUB_OUTPUT"
+          echo "head=$(printf '%s' "$pr" | jq -r .headRefOid)" >> "$GITHUB_OUTPUT"
 
       # The PR head, with full history so `git diff origin/<base>...HEAD` works.
       - uses: actions/checkout@v6
