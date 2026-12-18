@@ -2,7 +2,7 @@
 set -e
 
 # Creates the service principal GitHub Actions signs in as, and trusts the production
-# environment of this repository via OIDC. It limits the identity to this
+# environment and the pull requests of this repository via OIDC. It limits the identity to this
 # project's resource groups. Safe to re-run: existing pieces are reused, not duplicated, and
 # a project set up by an earlier version of the template is moved to this setup
 
@@ -99,20 +99,18 @@ ensure_federated_credential() {
   fi
 }
 
-# Provision and deploy run in the production environment. A pull request credential is not
-# created: no workflow uses one yet, and it would let any workflow on a PR of this repository
-# sign in with Contributor on the project's resource groups
+# Provision and deploy run in the production environment. The pull request checks sign in
+# with the pull request credential to run `terraform plan`. The checks workflow only does
+# that for pull requests from this repository, never for forks
 ensure_federated_credential github-production "$subject_prefix:environment:production"
+ensure_federated_credential github-pull-request "$subject_prefix:pull_request"
 
-# Earlier versions trusted runs on main, and for a while pull requests. Nothing uses those
-# credentials now
-for old_credential in github-main github-pull-request; do
-  if [ -n "$(az ad app federated-credential list --id "$app_id" \
-    --query "[?name=='$old_credential'] | [0].name" -o tsv)" ]; then
-    echo "Removing the federated credential $old_credential"
-    az ad app federated-credential delete --id "$app_id" --federated-credential-id "$old_credential"
-  fi
-done
+# Earlier versions trusted runs on main. Nothing uses that credential now
+if [ -n "$(az ad app federated-credential list --id "$app_id" \
+  --query "[?name=='github-main'] | [0].name" -o tsv)" ]; then
+  echo "Removing the federated credential github-main"
+  az ad app federated-credential delete --id "$app_id" --federated-credential-id github-main
+fi
 
 # The production environment, which the credential above trusts. It only deploys from main:
 # without a branch rule, a workflow on any pushed branch that names the environment could sign

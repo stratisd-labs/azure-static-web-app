@@ -9,10 +9,12 @@ It provisions an [Azure Static Web App](https://learn.microsoft.com/azure/static
 ```text
 infra/              Terraform for the Static Web App (it reads the resource group, which the scripts create)
 scripts/            provision.sh - runs Terraform; deploy.sh - builds (if needed) and deploys web/;
+                    plan.sh - shows what provision.sh would change, without changing anything;
                     create-service-principal.sh - sets up the identity GitHub Actions uses;
                     common.sh - settings shared by all of them
 web/                The site itself (a placeholder page, a 404 page and staticwebapp.config.json to start with)
-.github/workflows/  provision-and-deploy.yml - provisions and deploys on push to main
+.github/workflows/  provision-and-deploy.yml - provisions and deploys on push to main;
+                    pr-checks.yml - checks every pull request and shows the Terraform plan
 .vscode/tasks.json  A task for each script
 ```
 
@@ -178,7 +180,7 @@ You need rights to create app registrations in Entra ID and to assign roles on t
 - registers the `Microsoft.Web` and `Microsoft.Storage` resource providers, which the identity can't do itself
 - creates the app and state resource groups and the state storage account
 - gives the service principal Contributor on those two resource groups **only**, and `Storage Blob Data Contributor` on the state account. It has no role on the subscription, so a leaked workflow can't touch anything else in it
-- adds a federated credential for the `production` environment (provision and deploy). There is no credential for pull requests: no workflow uses one yet, and it would let any workflow on a pull request sign in with the identity's access. The repository is taken from the `origin` remote (set `GITHUB_REPOSITORY=<owner>/<repo>` in the environment or `.env` to override). When the GitHub CLI is signed in, the subject format is read from GitHub, so repositories whose tokens use immutable IDs (`repo:<owner>@<id>/<repo>@<id>`) work too, and an existing credential with the wrong subject is updated
+- adds two federated credentials: one for the `production` environment (provision and deploy) and one for pull requests of this repository (the plan in the pull request checks, below). The repository is taken from the `origin` remote (set `GITHUB_REPOSITORY=<owner>/<repo>` in the environment or `.env` to override). When the GitHub CLI is signed in, the subject format is read from GitHub, so repositories whose tokens use immutable IDs (`repo:<owner>@<id>/<repo>@<id>`) work too, and an existing credential with the wrong subject is updated
 - creates the `production` environment if it is missing and the GitHub CLI is signed in, and restricts it to deployments from `main`. It applies the same rule to an existing environment and keeps its reviewers
 - sets `ARM_CLIENT_ID`, `ARM_TENANT_ID` and `ARM_SUBSCRIPTION_ID` as repository variables if the [GitHub CLI](https://cli.github.com/) is installed and signed in, otherwise prints them to add by hand
 
@@ -189,9 +191,9 @@ It reuses whatever already exists, so it is safe to run again.
 A project made from an earlier version of the template had the identity as Contributor on the whole subscription, a credential for `main`, and Terraform creating the resource group. To move it:
 
 1. Merge the template's changes into the project, but **don't push them to `main` yet**: the workflow would run in the `production` environment before its credential exists.
-2. Run `sh scripts/create-service-principal.sh` with an account that may assign roles. It adds everything listed above (including the `main`-only rule on the `production` environment), then removes the subscription-wide Contributor role and the `main` credential (and a pull request credential, if an earlier run created one). Nothing else is deleted.
+2. Run `sh scripts/create-service-principal.sh` with an account that may assign roles. It adds everything listed above (including the `main`-only rule on the `production` environment), then removes the subscription-wide Contributor role and the `main` credential. Nothing else is deleted.
 3. Run `sh scripts/provision.sh` once, locally (the workflow on `main` is still the old one, and its credential is gone after step 2). It turns shared-key access off on the state account and soft delete on, and Terraform stops managing the resource group. It does this **without deleting it**: the state forgets the group, and the group and the Static Web App stay as they are.
-4. Push to `main`.
+4. Push to `main`. Step 2 also added the pull request credential, so pull requests get the plan from then on.
 
 If the project also uses other resource groups with this service principal, give it a role on them before step 2, because step 2 removes its access to the rest of the subscription.
 
@@ -211,6 +213,25 @@ These live in **Settings → Secrets and variables → Actions → Variables**. 
 | `TFSTATE_KEY`             | Optional, defaults to `terraform.tfstate`             |
 
 On a new project, the first push after setting the variables runs both jobs only if it changes files for both. To provision and deploy everything at once, run the workflow manually.
+
+### Pull request checks
+
+`pr-checks.yml` runs on every pull request to `main`:
+
+| Check                       | Runs for                    | Needs Azure |
+| --------------------------- | --------------------------- | ----------- |
+| `terraform fmt -check`      | every pull request          | no          |
+| `terraform validate`        | every pull request          | no          |
+| `shellcheck scripts/*.sh`   | every pull request          | no          |
+| `terraform plan`            | pull requests from this repository only | yes |
+
+A badly formatted Terraform file, an invalid configuration or a shellcheck error fails the run.
+
+The plan reads the real state and the Azure resources and is shown as one comment on the pull request, which is updated on each push (it is also in the run's summary). It never applies anything and takes no state lock, so it never blocks a deploy. The same plan runs locally with `sh scripts/plan.sh`. Until the project has been provisioned there is no state to read, and the comment says so instead of failing. The plan job is skipped until the repository variables are set, like the deploy workflow.
+
+**Pull requests from forks never sign in to Azure** and never run the plan: their code gets only the checks above.
+
+The plan signs in with the pull request credential, which has the same access as the `production` one: Contributor on the project's resource groups and access to the state, because a plan has to read both. Any workflow that runs on a pull request from a branch of this repository can use it, so only give write access to people you would trust with that, and review changes to `.github/workflows/` and `infra/` before running them. Terraform needs `ARM_USE_OIDC` and the repository variables listed above, nothing else.
 
 ## Tearing down
 

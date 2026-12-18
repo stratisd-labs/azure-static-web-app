@@ -28,6 +28,19 @@
       "problemMatcher": []
     },
     {
+      "label": "Terraform plan",
+      "type": "shell",
+      "command": "sh scripts/plan.sh",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "Deploy to Azure",
       "type": "shell",
       "command": "sh scripts/deploy.sh",
