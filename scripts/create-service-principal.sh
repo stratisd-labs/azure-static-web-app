@@ -1,8 +1,10 @@
 #!/usr/bin/env sh
 set -e
 
-# Creates the service principal GitHub Actions signs in as, and trusts runs on main of
-# this repository via OIDC. Safe to re-run: existing pieces are reused, not duplicated
+# Creates the service principal GitHub Actions signs in as, and trusts the production
+# environment and pull requests of this repository via OIDC. It limits the identity to this
+# project's resource groups. Safe to re-run: existing pieces are reused, not duplicated, and
+# a project set up by an earlier version of the template is moved to this setup
 
 # shellcheck source=scripts/common.sh
 . ./scripts/common.sh
@@ -33,23 +35,36 @@ if [ -z "$sp_object_id" ]; then
   sp_object_id=$(az ad sp create --id "$app_id" --query id -o tsv)
 fi
 
-# Contributor on the subscription: Terraform creates resource groups, so a
-# resource-group scope is not enough
-if [ -z "$(az role assignment list --assignee "$sp_object_id" --role Contributor \
-  --scope "$scope" --query "[0].id" -o tsv)" ]; then
-  echo "Assigning Contributor on $scope"
-  # A new service principal can take a moment to replicate, so retry briefly
-  attempt=1
-  until az role assignment create --assignee-object-id "$sp_object_id" \
-    --assignee-principal-type ServicePrincipal --role Contributor \
-    --scope "$scope" --output none; do
-    if [ "$attempt" -ge 5 ]; then
-      exit 1
-    fi
-    attempt=$((attempt + 1))
-    sleep 10
-  done
+# The identity can only touch this project's two resource groups, and the state storage
+# account with a data-plane role. The groups and the account are created here because the
+# identity itself can't create them
+echo "Registering the resource providers the template uses"
+az provider register --subscription "$TF_VAR_subscription_id" --namespace Microsoft.Web --wait
+az provider register --subscription "$TF_VAR_subscription_id" --namespace Microsoft.Storage --wait
+
+ensure_app_resource_group
+ensure_state_storage
+
+app_rg_scope="/subscriptions/$TF_VAR_subscription_id/resourceGroups/$app_resource_group"
+state_rg_scope="/subscriptions/$TF_VAR_subscription_id/resourceGroups/$state_rg"
+
+# A new service principal can take a moment to replicate, which ensure_role retries
+ensure_role "$sp_object_id" ServicePrincipal Contributor "$app_rg_scope"
+ensure_role "$sp_object_id" ServicePrincipal Contributor "$state_rg_scope"
+ensure_role "$sp_object_id" ServicePrincipal "$state_data_role" "$state_account_scope"
+
+# The person running the script needs the data role to run provision.sh locally
+signed_in_user=$(az ad signed-in-user show --query id -o tsv 2>/dev/null || true)
+if [ -n "$signed_in_user" ]; then
+  ensure_role "$signed_in_user" User "$state_data_role" "$state_account_scope"
 fi
+
+# Earlier versions of the template made the identity Contributor on the whole
+# subscription. Remove it now that the roles above are in place
+for old_role_id in $(role_assignment_ids "$sp_object_id" Contributor "$scope"); do
+  echo "Removing Contributor on $scope"
+  az role assignment delete --ids "$old_role_id"
+done
 
 # Repositories can use a different subject format (e.g. immutable IDs:
 # repo:<owner>@<id>/<repo>@<id>), so ask GitHub for it when the GitHub CLI is signed in
@@ -61,23 +76,45 @@ sub_prefix=""
 if [ "$gh_ready" = true ]; then
   sub_prefix=$(gh api "repos/$repo/actions/oidc/customization/sub" --jq '.sub_claim_prefix // empty' 2>/dev/null || true)
 fi
-subject="${sub_prefix:-repo:$repo}:ref:refs/heads/main"
+subject_prefix="${sub_prefix:-repo:$repo}"
 
-credential="{
-  \"name\": \"github-main\",
+# ensure_federated_credential <name> <subject>: adds the credential, or updates its subject
+ensure_federated_credential() {
+  credential="{
+  \"name\": \"$1\",
   \"issuer\": \"https://token.actions.githubusercontent.com\",
-  \"subject\": \"$subject\",
+  \"subject\": \"$2\",
   \"audiences\": [\"api://AzureADTokenExchange\"]
 }"
-current_subject=$(az ad app federated-credential list --id "$app_id" \
-  --query "[?name=='github-main'] | [0].subject" -o tsv)
-if [ -z "$current_subject" ]; then
-  echo "Adding federated credential for $subject"
-  az ad app federated-credential create --id "$app_id" --output none --parameters "$credential"
-elif [ "$current_subject" != "$subject" ]; then
-  echo "Updating federated credential to $subject"
-  az ad app federated-credential update --id "$app_id" --federated-credential-id github-main \
-    --output none --parameters "$credential"
+  current_subject=$(az ad app federated-credential list --id "$app_id" \
+    --query "[?name=='$1'] | [0].subject" -o tsv)
+  if [ -z "$current_subject" ]; then
+    echo "Adding federated credential $1 for $2"
+    az ad app federated-credential create --id "$app_id" --output none --parameters "$credential"
+  elif [ "$current_subject" != "$2" ]; then
+    echo "Updating federated credential $1 to $2"
+    az ad app federated-credential update --id "$app_id" --federated-credential-id "$1" \
+      --output none --parameters "$credential"
+  fi
+}
+
+# Provision and deploy run in the production environment, pull request jobs (plan, preview)
+# run on pull requests of this repository
+ensure_federated_credential github-production "$subject_prefix:environment:production"
+ensure_federated_credential github-pull-request "$subject_prefix:pull_request"
+
+# Earlier versions trusted runs on main. Nothing uses that credential now
+if [ -n "$(az ad app federated-credential list --id "$app_id" \
+  --query "[?name=='github-main'] | [0].name" -o tsv)" ]; then
+  echo "Removing the federated credential for main"
+  az ad app federated-credential delete --id "$app_id" --federated-credential-id github-main
+fi
+
+# Create the production environment when it is missing. Existing environments are left
+# as they are, so required reviewers added later are kept
+if [ "$gh_ready" = true ] && ! gh api "repos/$repo/environments/production" >/dev/null 2>&1; then
+  echo "Creating the production environment on $repo"
+  gh api --method PUT "repos/$repo/environments/production" --silent
 fi
 
 # Set the repository variables with the GitHub CLI when it is signed in

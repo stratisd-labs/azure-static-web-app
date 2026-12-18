@@ -4,37 +4,27 @@ set -e
 # shellcheck source=scripts/common.sh
 . ./scripts/common.sh
 
-# Per-project state storage. The account name must be globally unique, 3-24 lowercase
-# letters and digits, so it gets a stable suffix derived from the subscription and project
-suffix=$(printf '%08x' "$(printf '%s/%s' "$TF_VAR_subscription_id" "$project" | cksum | cut -d' ' -f1)")
-state_rg="${TFSTATE_RESOURCE_GROUP:-rg-$project-tfstate-$location_short}"
-state_account="${TFSTATE_STORAGE_ACCOUNT:-st$(printf '%s' "$project" | tr -cd 'a-z0-9' | cut -c1-12)tf$suffix}"
-state_container="${TFSTATE_CONTAINER:-tfstate}"
-state_key="${TFSTATE_KEY:-terraform.tfstate}"
+# Resource groups and state storage are created when missing (create-service-principal.sh
+# does the same, because the GitHub identity can only change the groups it was given).
+# Terraform reads the app resource group, it does not create it
+ensure_app_resource_group
+ensure_state_storage
 
-# Create the state storage on first run; later runs leave it as it is
-if [ "$(az group exists --name "$state_rg" --subscription "$TF_VAR_subscription_id")" != "true" ]; then
-  echo "Creating resource group $state_rg"
-  az group create --name "$state_rg" --location "$location" \
-    --subscription "$TF_VAR_subscription_id" \
-    --tags project="$project" managed_by=provision.sh --output none
+# Locally, the signed-in user needs the data role too, because the state is read and
+# written with Entra ID sign-in and not with a storage key. Assigning it needs the rights
+# to assign roles; without them, ask an owner to assign it
+if [ "$CI" != "true" ]; then
+  signed_in_user=$(az ad signed-in-user show --query id -o tsv 2>/dev/null || true)
+  if [ -n "$signed_in_user" ]; then
+    ensure_role "$signed_in_user" User "$state_data_role" "$state_account_scope" ||
+      echo "Warning: could not assign '$state_data_role' on $state_account to you; the next step fails until someone does" >&2
+  fi
 fi
 
-if ! az storage account show --name "$state_account" --resource-group "$state_rg" \
-  --subscription "$TF_VAR_subscription_id" >/dev/null 2>&1; then
-  echo "Creating storage account $state_account"
-  az storage account create --name "$state_account" --resource-group "$state_rg" \
-    --subscription "$TF_VAR_subscription_id" --location "$location" \
-    --sku Standard_LRS --kind StorageV2 --min-tls-version TLS1_2 \
-    --allow-blob-public-access false --output none
-  # Keep previous versions of the state file so a bad apply can be rolled back
-  az storage account blob-service-properties update --account-name "$state_account" \
-    --resource-group "$state_rg" --subscription "$TF_VAR_subscription_id" \
-    --enable-versioning true --output none
-fi
-
-az storage container create --name "$state_container" --account-name "$state_account" \
-  --subscription "$TF_VAR_subscription_id" --auth-mode key --output none
+# A new role assignment can take a few minutes to apply
+retry 20 15 az storage container create --name "$state_container" \
+  --account-name "$state_account" --subscription "$TF_VAR_subscription_id" \
+  --auth-mode login --output none
 
 terraform -chdir=infra init -input=false -reconfigure \
   -backend-config="resource_group_name=$state_rg" \
