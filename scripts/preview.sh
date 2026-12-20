@@ -44,7 +44,7 @@ fi
 find_preview() {
   preview_list=$(az staticwebapp environment list --name "$app_name" \
     --resource-group "$app_resource_group" --subscription "$TF_VAR_subscription_id" \
-    --query "[?name=='$name' || sourceBranch=='$name'] | [0].[name, hostname]" -o tsv)
+    --query "[?name=='$name' || sourceBranch=='$name'] | [0:1].[name, hostname]" -o tsv)
   preview_azure_name=$(printf '%s\n' "$preview_list" | cut -f1)
   preview_host=$(printf '%s\n' "$preview_list" | cut -f2)
   # No match comes out as an empty line or as None, depending on the Azure CLI version
