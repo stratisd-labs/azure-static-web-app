@@ -68,6 +68,8 @@ Set `custom_domain` (in `variables.tf`, like `project`) to attach your own domai
 - **A subdomain** such as `www.example.com` (`custom_domain_validation = "cname-delegation"`, the default): a `CNAME` from the domain to the app's default host name. Azure checks it when the domain is added, so create the record first, then apply.
 - **An apex domain** such as `example.com` (`custom_domain_validation = "dns-txt-token"`): a `TXT` record with the validation token, and an `ALIAS` (also called `ANAME`) record to the default host name. Which record types you can create depends on your DNS provider. The token appears in the output after the first apply.
 
+After the apply, run the **Show DNS records** task in VS Code (or `sh scripts/dns-records.sh`) to print the records to create at your DNS provider: type, name and value of each, including the ownership check. It only reads the recorded state, with your `az login` and the read access you already have, and changes nothing. With no custom domain set, or one that is not applied yet, it says so.
+
 The custom domain needs no role beyond Contributor on the app resource group, which the identity that provisions already has. Previews do not use the custom domain. The Free plan allows 2 custom domains, the Standard plan 6.
 
 `owner` is taken from `RESOURCE_OWNER` (in `.env` or as a GitHub variable). The tag is left out when it is empty.
