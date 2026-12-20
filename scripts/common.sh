@@ -149,9 +149,11 @@ resolve_shared_identity() {
 # check both identities before it changes anything
 find_identity() {
   found_identity_name=""
+  # Azure returns client IDs in lower case and the query compares exactly
+  find_client_id=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
   for find_subscription in $(az account list --query "[?state=='Enabled'].id" -o tsv); do
     find_result=$(az identity list --subscription "$find_subscription" \
-      --query "[?clientId=='$1'] | [0].[name, resourceGroup, principalId]" -o tsv 2>/dev/null || true)
+      --query "[?clientId=='$find_client_id'] | [0].[name, resourceGroup, principalId]" -o tsv 2>/dev/null || true)
     if [ -n "$find_result" ]; then
       found_identity_name=$(printf '%s\n' "$find_result" | cut -f1)
       found_identity_rg=$(printf '%s\n' "$find_result" | cut -f2)
