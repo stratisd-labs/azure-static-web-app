@@ -72,7 +72,7 @@ After the apply, run the **Show DNS records** task in VS Code (or `sh scripts/dn
 
 The custom domain needs no role beyond Contributor on the app resource group, which the identity that provisions already has. Previews do not use the custom domain. The Free plan allows 2 custom domains, the Standard plan 6.
 
-`owner` is taken from `RESOURCE_OWNER` (in `.env` or as a GitHub variable). The tag is left out when it is empty.
+`owner` is taken from `RESOURCE_OWNER` (in `.env` or as a GitHub variable). The tag is left out when it is empty. The scripts put the tags on the create call of the resource groups and the state storage account, not after it, so a tag policy that denies untagged resources lets them through. If your organization requires an `owner` tag, set `RESOURCE_OWNER` before running `setup.sh` or `provision.sh`: without it the script prints a warning and Azure refuses the create. Tag policies that require other tags than `project`, `environment`, `managed_by` and `owner` need them added to `with_tags` in `scripts/common.sh`.
 
 `subscription_id` is not committed. It is taken from, in order: `infra/terraform.tfvars` (copy `terraform.tfvars.example`), `ARM_SUBSCRIPTION_ID`, or locally the subscription currently selected in the Azure CLI (`az account show`).
 
