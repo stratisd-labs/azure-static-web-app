@@ -14,11 +14,7 @@ set -e
 # shellcheck source=scripts/common.sh
 . ./scripts/common.sh
 
-# owner/repo from GITHUB_REPOSITORY, or from the origin remote
-repo="$GITHUB_REPOSITORY"
-if [ -z "$repo" ]; then
-  repo=$(git remote get-url origin 2>/dev/null | sed -n 's#.*github\.com[:/]\(.*\)$#\1#p' | sed 's#\.git$##')
-fi
+# owner/repo, found by common.sh from GITHUB_REPOSITORY or the origin remote
 if [ -z "$repo" ]; then
   echo "Error: could not determine the GitHub repository; set GITHUB_REPOSITORY=<owner>/<repo>" >&2
   exit 1
