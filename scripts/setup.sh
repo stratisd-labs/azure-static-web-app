@@ -1,11 +1,15 @@
 #!/usr/bin/env sh
 set -e
 
-# Creates the service principal GitHub Actions signs in as, and trusts the production
-# environment of this repository via OIDC, and a read-only second identity that the pull
-# request plan signs in as. It limits the identity to this
-# project's resource groups. Safe to re-run: existing pieces are reused, not duplicated, and
-# a project set up by an earlier version of the template is moved to this setup
+# One-time setup of a project, run with your own `az login` session (and `gh auth login`).
+# It creates the project's resource groups and Terraform state storage, gives the two shared
+# GitHub identities their roles on this project only, lets this repository sign in as them
+# (OIDC, no secret), and creates the production environment. It creates no identity: the
+# deploy identity (ARM_CLIENT_ID) and the pull request identity (ARM_PLAN_CLIENT_ID) are shared
+# user-assigned managed identities that already exist, and their client IDs and the tenant
+# come from GitHub variables (the repository's, otherwise the organization's). The only
+# variable it writes is ARM_SUBSCRIPTION_ID. Safe to re-run: existing pieces are reused, not
+# duplicated
 
 # shellcheck source=scripts/common.sh
 . ./scripts/common.sh
@@ -20,39 +24,39 @@ if [ -z "$repo" ]; then
   exit 1
 fi
 
-sp_name="sp-$project-github"
-plan_sp_name="sp-$project-github-plan"
-scope="/subscriptions/$TF_VAR_subscription_id"
-tenant_id=$(az account show --subscription "$TF_VAR_subscription_id" --query tenantId -o tsv)
+# Find both identities before changing anything: a variable that is not set, or an identity
+# that can't be found, stops the script here
+resolve_shared_identity "$repo"
+subscription_tenant=$(az account show --subscription "$TF_VAR_subscription_id" --query tenantId -o tsv)
+subscription_tenant=$(printf '%s' "$subscription_tenant" | tr '[:upper:]' '[:lower:]')
+shared_tenant_lc=$(printf '%s' "$shared_tenant_id" | tr '[:upper:]' '[:lower:]')
+if [ "$subscription_tenant" != "$shared_tenant_lc" ]; then
+  echo "Error: ARM_TENANT_ID is not the tenant of subscription $TF_VAR_subscription_id. Nothing was changed." >&2
+  exit 1
+fi
 
-# ensure_identity <name>: creates the app registration and service principal when missing and
-# sets identity_app_id and identity_sp_object_id
-ensure_identity() {
-  identity_app_id=$(az ad app list --display-name "$1" --query "[0].appId" -o tsv)
-  if [ -z "$identity_app_id" ]; then
-    echo "Creating app registration $1"
-    identity_app_id=$(az ad app create --display-name "$1" --query appId -o tsv)
-  fi
+# Two identities. The first provisions and deploys, and is trusted only from the production
+# environment. The second only reads, for the Terraform plan on pull requests, and deploys
+# previews: pull request code is not trusted with write access to anything else
+find_identity "$shared_client_id"
+identity_name=$found_identity_name
+identity_rg=$found_identity_rg
+identity_subscription=$found_identity_subscription
+sp_object_id=$found_identity_principal_id
+find_identity "$shared_plan_client_id"
+plan_identity_name=$found_identity_name
+plan_identity_rg=$found_identity_rg
+plan_identity_subscription=$found_identity_subscription
+plan_sp_object_id=$found_identity_principal_id
+if [ "$plan_sp_object_id" = "$sp_object_id" ]; then
+  echo "Error: ARM_CLIENT_ID and ARM_PLAN_CLIENT_ID are the same identity: pull requests must not sign in as the identity that writes. Nothing was changed." >&2
+  exit 1
+fi
+check_deploy_identity "$identity_name" "$identity_rg" "$identity_subscription"
 
-  identity_sp_object_id=$(az ad sp show --id "$identity_app_id" --query id -o tsv 2>/dev/null || true)
-  if [ -z "$identity_sp_object_id" ]; then
-    echo "Creating service principal for $1"
-    identity_sp_object_id=$(az ad sp create --id "$identity_app_id" --query id -o tsv)
-  fi
-}
-
-# Two identities. The first provisions and deploys. The second only reads, for the Terraform
-# plan on pull requests: pull request code is not trusted with write access to anything
-ensure_identity "$sp_name"
-app_id=$identity_app_id
-sp_object_id=$identity_sp_object_id
-ensure_identity "$plan_sp_name"
-plan_app_id=$identity_app_id
-plan_sp_object_id=$identity_sp_object_id
-
-# The identity can only touch this project's two resource groups, and the state storage
-# account with a data-plane role. The groups and the account are created here because the
-# identity itself can't create them
+# The identities only get roles on this project's two resource groups, and on the state
+# storage account with a data-plane role, never wider. The groups and the account are created
+# here because the identities themselves can't create them
 echo "Registering the resource providers the template uses"
 az provider register --subscription "$TF_VAR_subscription_id" --namespace Microsoft.Web --wait
 az provider register --subscription "$TF_VAR_subscription_id" --namespace Microsoft.Storage --wait
@@ -63,7 +67,8 @@ ensure_state_storage
 app_rg_scope="/subscriptions/$TF_VAR_subscription_id/resourceGroups/$app_resource_group"
 state_rg_scope="/subscriptions/$TF_VAR_subscription_id/resourceGroups/$state_rg"
 
-# A new service principal can take a moment to replicate, which ensure_role retries
+# The deploy identity can write this project's two resource groups and its state, and nothing
+# else
 ensure_role "$sp_object_id" ServicePrincipal Contributor "$app_rg_scope"
 ensure_role "$sp_object_id" ServicePrincipal Contributor "$state_rg_scope"
 ensure_role "$sp_object_id" ServicePrincipal "$state_data_role" "$state_account_scope"
@@ -112,14 +117,6 @@ if [ -n "$signed_in_user" ]; then
   ensure_role "$signed_in_user" User "$state_data_role" "$state_account_scope"
 fi
 
-# Earlier versions of the template made the identity Contributor on the whole
-# subscription. Remove it now that the roles above are in place
-old_role_ids=$(role_assignment_ids "$sp_object_id" Contributor "$scope")
-for old_role_id in $old_role_ids; do
-  echo "Removing Contributor on $scope"
-  az role assignment delete --ids "$old_role_id"
-done
-
 # Repositories can use a different subject format (e.g. immutable IDs:
 # repo:<owner>@<id>/<repo>@<id>), so ask GitHub for it when the GitHub CLI is signed in
 gh_ready=false
@@ -132,42 +129,55 @@ if [ "$gh_ready" = true ]; then
 fi
 subject_prefix="${sub_prefix:-repo:$repo}"
 
-# ensure_federated_credential <app id> <name> <subject>: adds the credential, or updates its
-# subject
+# Names are unique per repository, because every repository shares the identities. A
+# managed identity takes 20 federated credentials, and this repository adds one to each of the
+# two (see the README for starting a second pair). Azure rejects credentials written to one
+# identity at the same time, so don't run this script for several repositories in parallel
+# Azure takes letters, digits, - and _ in the name, up to 120 characters. Two repositories can
+# still give the same name (a.b/c and a-b/c), which ensure_federated_credential catches
+credential_prefix=$(printf 'gh-%s' "$repo" | tr -c 'A-Za-z0-9_\n-' '-' | cut -c1-100)
+
+# ensure_federated_credential <identity> <identity resource group> <identity subscription>
+# <name> <subject> <plain subject>: adds the credential to a shared identity. An existing one
+# with another subject is updated only when it belongs to this repository, that is the same
+# subject in the other format (<plain subject> is the format with the repository's name, and
+# immutable IDs are the other). Anything else is another repository's credential: stop,
+# because updating it would move that repository's trust here
 ensure_federated_credential() {
-  credential="{
-  \"name\": \"$2\",
-  \"issuer\": \"https://token.actions.githubusercontent.com\",
-  \"subject\": \"$3\",
-  \"audiences\": [\"api://AzureADTokenExchange\"]
-}"
-  current_subject=$(az ad app federated-credential list --id "$1" \
-    --query "[?name=='$2'] | [0].subject" -o tsv)
-  if [ -z "$current_subject" ]; then
-    echo "Adding federated credential $2 for $3"
-    az ad app federated-credential create --id "$1" --output none --parameters "$credential"
-  elif [ "$current_subject" != "$3" ]; then
-    echo "Updating federated credential $2 to $3"
-    az ad app federated-credential update --id "$1" --federated-credential-id "$2" \
-      --output none --parameters "$credential"
+  if current_subject=$(az identity federated-credential show --name "$4" --identity-name "$1" \
+    --resource-group "$2" --subscription "$3" --query subject -o tsv 2>/dev/null); then
+    if [ "$current_subject" != "$5" ]; then
+      current_plain=$(printf '%s' "$current_subject" | sed 's/@[0-9][0-9]*//g' | tr '[:upper:]' '[:lower:]')
+      own_plain=$(printf '%s' "$6" | tr '[:upper:]' '[:lower:]')
+      if [ "$current_plain" != "$own_plain" ]; then
+        echo "Error: the federated credential $4 on $1 trusts $current_subject, which is not this repository. Two repositories share this name, or the credential was changed by hand. Nothing more was changed; remove it or fix it by hand, then run this script again." >&2
+        exit 1
+      fi
+      echo "Updating federated credential $4 to $5"
+      az identity federated-credential update --name "$4" --identity-name "$1" \
+        --resource-group "$2" --subscription "$3" \
+        --issuer "https://token.actions.githubusercontent.com" --subject "$5" \
+        --audiences "api://AzureADTokenExchange" --output none
+    fi
+  else
+    echo "Adding federated credential $4 for $5 to $1"
+    az identity federated-credential create --name "$4" --identity-name "$1" \
+      --resource-group "$2" --subscription "$3" \
+      --issuer "https://token.actions.githubusercontent.com" --subject "$5" \
+      --audiences "api://AzureADTokenExchange" --output none
   fi
 }
 
-# Provision and deploy run in the production environment. The pull request checks sign in
-# as the read-only plan identity, only for pull requests from this repository (the workflow
-# never runs the plan for forks). The identity that can write has no pull request credential
-ensure_federated_credential "$app_id" github-production "$subject_prefix:environment:production"
-ensure_federated_credential "$plan_app_id" github-pull-request "$subject_prefix:pull_request"
-
-# Earlier versions trusted runs on main, and one intermediate version trusted pull requests
-# with the identity that can write. Nothing may use those credentials now
-for old_credential in github-main github-pull-request; do
-  if [ -n "$(az ad app federated-credential list --id "$app_id" \
-    --query "[?name=='$old_credential'] | [0].name" -o tsv)" ]; then
-    echo "Removing the federated credential $old_credential"
-    az ad app federated-credential delete --id "$app_id" --federated-credential-id "$old_credential"
-  fi
-done
+# Provision and deploy run in the production environment, as the identity that can write. The
+# pull request checks sign in as the read-only plan identity, only for pull requests from this
+# repository (the workflow never runs the plan for forks). The identity that can write has no
+# pull request credential, and the pull request identity has no production one
+ensure_federated_credential "$identity_name" "$identity_rg" "$identity_subscription" \
+  "$credential_prefix-production" "$subject_prefix:environment:production" \
+  "repo:$repo:environment:production"
+ensure_federated_credential "$plan_identity_name" "$plan_identity_rg" "$plan_identity_subscription" \
+  "$credential_prefix-pull-request" "$subject_prefix:pull_request" \
+  "repo:$repo:pull_request"
 
 # The production environment, which the credential above trusts. It only deploys from main:
 # without a branch rule, a workflow on any pushed branch that names the environment could sign
@@ -203,18 +213,14 @@ if [ "$gh_ready" = true ]; then
   fi
 fi
 
-# Set the repository variables with the GitHub CLI when it is signed in
+# The subscription is the only variable that belongs to this project. The identity variables
+# (ARM_CLIENT_ID, ARM_PLAN_CLIENT_ID and ARM_TENANT_ID) are never written here, so the
+# organization's values stay in effect and a repository variable you set yourself is kept
 if [ "$gh_ready" = true ]; then
-  echo "Setting repository variables on $repo"
-  gh variable set ARM_CLIENT_ID --repo "$repo" --body "$app_id"
-  gh variable set ARM_PLAN_CLIENT_ID --repo "$repo" --body "$plan_app_id"
-  gh variable set ARM_TENANT_ID --repo "$repo" --body "$tenant_id"
+  echo "Setting ARM_SUBSCRIPTION_ID on $repo"
   gh variable set ARM_SUBSCRIPTION_ID --repo "$repo" --body "$TF_VAR_subscription_id"
 else
   echo
-  echo "Add these repository variables on $repo (Settings > Secrets and variables > Actions > Variables):"
-  echo "  ARM_CLIENT_ID=$app_id"
-  echo "  ARM_PLAN_CLIENT_ID=$plan_app_id"
-  echo "  ARM_TENANT_ID=$tenant_id"
+  echo "Add this repository variable on $repo (Settings > Secrets and variables > Actions > Variables):"
   echo "  ARM_SUBSCRIPTION_ID=$TF_VAR_subscription_id"
 fi

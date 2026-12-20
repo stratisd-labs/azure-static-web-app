@@ -4,7 +4,7 @@ set -e
 # shellcheck source=scripts/common.sh
 . ./scripts/common.sh
 
-# Resource groups and state storage are created when missing (create-service-principal.sh
+# Resource groups and state storage are created when missing (setup.sh
 # does the same, because the GitHub identity can only change the groups it was given).
 # Terraform reads the app resource group, it does not create it
 ensure_app_resource_group
@@ -12,7 +12,7 @@ ensure_state_storage
 
 # The provider doesn't register resource providers (the GitHub identity may not do it), so
 # register them locally, where the signed-in user usually can. In CI,
-# create-service-principal.sh has already done it
+# setup.sh has already done it
 if [ "$CI" != "true" ]; then
   for namespace in Microsoft.Web Microsoft.Storage; do
     az provider register --subscription "$TF_VAR_subscription_id" --namespace "$namespace" --wait ||

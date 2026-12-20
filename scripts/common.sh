@@ -86,6 +86,125 @@ state_data_role="Storage Blob Data Contributor"
 # Role that lets an identity only read the state (the pull request plan)
 state_read_role="Storage Blob Data Reader"
 
+# gh_signed_in: true when the GitHub CLI is installed and signed in
+gh_signed_in() {
+  command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1
+}
+
+# shared_variable <name> <owner/repo>: the value of a GitHub Actions variable as the workflows
+# see it. The repository variable wins, otherwise the organization variable shared with the
+# repository. Prints nothing when neither is set
+shared_variable() {
+  shared_value=$(gh variable get "$1" --repo "$2" 2>/dev/null || true)
+  if [ -z "$shared_value" ]; then
+    shared_value=$(gh api --paginate "repos/$2/actions/organization-variables" \
+      --jq ".variables[] | select(.name == \"$1\") | .value" 2>/dev/null | sed -n 1p || true)
+  fi
+  printf '%s' "$shared_value"
+}
+
+# resolve_shared_identity <owner/repo>: reads ARM_CLIENT_ID (the identity that deploys),
+# ARM_PLAN_CLIENT_ID (the pull request identity) and ARM_TENANT_ID as they are in effect and
+# sets shared_client_id, shared_plan_client_id and shared_tenant_id. Setup never writes these
+# variables. When the GitHub CLI is not signed in it reads them from the environment of the
+# command instead. Stops before anything has been changed when one of them is not set. Keep this text
+# the same in both templates
+resolve_shared_identity() {
+  if gh_signed_in; then
+    shared_client_id=$(shared_variable ARM_CLIENT_ID "$1")
+    shared_plan_client_id=$(shared_variable ARM_PLAN_CLIENT_ID "$1")
+    shared_tenant_id=$(shared_variable ARM_TENANT_ID "$1")
+  else
+    echo "The GitHub CLI is not signed in, so the identity variables are read from the environment of this command"
+    shared_client_id="$ARM_CLIENT_ID"
+    shared_plan_client_id="$ARM_PLAN_CLIENT_ID"
+    shared_tenant_id="$ARM_TENANT_ID"
+  fi
+  shared_missing=false
+  for shared_pair in "ARM_CLIENT_ID:$shared_client_id" "ARM_PLAN_CLIENT_ID:$shared_plan_client_id" \
+    "ARM_TENANT_ID:$shared_tenant_id"; do
+    if [ -z "${shared_pair#*:}" ]; then
+      echo "Error: ${shared_pair%%:*} is not set. Set it as a variable of your GitHub organization, or of $1 to use another value (Settings > Secrets and variables > Actions > Variables), then run this script again. Nothing was changed." >&2
+      shared_missing=true
+    fi
+  done
+  if [ "$shared_missing" = true ]; then
+    return 1
+  fi
+  for shared_check in "$shared_client_id" "$shared_plan_client_id" "$shared_tenant_id"; do
+    if ! printf '%s' "$shared_check" | grep -Eqx '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'; then
+      echo "Error: ARM_CLIENT_ID, ARM_PLAN_CLIENT_ID and ARM_TENANT_ID must be GUIDs. Nothing was changed." >&2
+      return 1
+    fi
+  done
+  shared_client_lc=$(printf '%s' "$shared_client_id" | tr '[:upper:]' '[:lower:]')
+  shared_plan_client_lc=$(printf '%s' "$shared_plan_client_id" | tr '[:upper:]' '[:lower:]')
+  if [ "$shared_client_lc" = "$shared_plan_client_lc" ]; then
+    echo "Error: ARM_PLAN_CLIENT_ID must be a different identity from ARM_CLIENT_ID: pull requests must not sign in as the identity that writes. Nothing was changed." >&2
+    return 1
+  fi
+}
+
+# find_identity <client id>: finds the user-assigned managed identity with this client ID in
+# the subscriptions you can see, and sets found_identity_name, found_identity_rg,
+# found_identity_subscription and found_identity_principal_id. A read only, so setup can
+# check both identities before it changes anything
+find_identity() {
+  found_identity_name=""
+  # Azure returns client IDs in lower case and the query compares exactly
+  find_client_id=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  find_subscriptions=$(az account list --query "[?state=='Enabled'].id" -o tsv) ||
+    { echo "Error: could not list your Azure subscriptions (az account list); run az login. Nothing was changed." >&2; return 1; }
+  find_failed=0
+  for find_subscription in $find_subscriptions; do
+    if find_result=$(az identity list --subscription "$find_subscription" \
+      --query "[?clientId=='$find_client_id'] | [0].[name, resourceGroup, principalId]" -o tsv 2>/dev/null); then
+      if [ -n "$find_result" ]; then
+        found_identity_name=$(printf '%s\n' "$find_result" | cut -f1)
+        found_identity_rg=$(printf '%s\n' "$find_result" | cut -f2)
+        found_identity_principal_id=$(printf '%s\n' "$find_result" | cut -f3)
+        found_identity_subscription="$find_subscription"
+        return 0
+      fi
+    else
+      find_failed=$((find_failed + 1))
+    fi
+  done
+  if [ "$find_failed" -gt 0 ]; then
+    echo "Error: no managed identity with client ID $1 in the subscriptions that could be read, and $find_failed subscription(s) could not be read (az identity list failed: an expired sign-in or a missing permission). Run az login or ask for read access, and try again. Nothing was changed." >&2
+  else
+    echo "Error: no managed identity with client ID $1 in the subscriptions you can see (az account list). Sign in with an account that can read it. Nothing was changed." >&2
+  fi
+  return 1
+}
+
+# check_deploy_identity <name> <resource group> <subscription>: stops when the deploy identity
+# holds a federated credential that a pull request, or the plan environment, can sign in with.
+# That identity writes state and deploys, so such a credential, whichever repository it was
+# added for, would let pull request code sign in as it. Setup does not delete credentials of
+# a shared identity: it names the credential and stops, before any change
+check_deploy_identity() {
+  if ! deploy_credentials=$(az identity federated-credential list --identity-name "$1" \
+    --resource-group "$2" --subscription "$3" --query "[].[name, subject]" -o tsv); then
+    echo "Error: could not list the federated credentials of $1. Nothing was changed." >&2
+    return 1
+  fi
+  deploy_unsafe=false
+  while IFS="$(printf '\t')" read -r deploy_cred_name deploy_cred_subject; do
+    case "$deploy_cred_subject" in
+      *:pull_request | *:pull_request:* | *:environment:plan)
+        echo "Error: the deploy identity $1 has the federated credential $deploy_cred_name, which trusts $deploy_cred_subject. Pull requests would sign in as the identity that writes. Delete that credential, then run this script again. Nothing was changed." >&2
+        deploy_unsafe=true
+        ;;
+    esac
+  done <<EOF
+$deploy_credentials
+EOF
+  if [ "$deploy_unsafe" = true ]; then
+    return 1
+  fi
+}
+
 # retry <attempts> <seconds> <command...>: new identities and role assignments can take
 # a while to replicate, so try again a few times before giving up
 retry() {

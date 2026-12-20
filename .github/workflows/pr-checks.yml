@@ -49,11 +49,13 @@ jobs:
     name: Terraform plan
     needs: checks
     # Only for pull requests from this repository: a fork's code must never run with Azure
-    # access. Skipped until the repository variables are set, like the deploy workflow.
+    # access. Skipped until setup has set ARM_SUBSCRIPTION_ID on the repository, like the deploy workflow:
+    # a repository that has not run setup skips it even when the organization sets the identity variables.
     # Signs in as the read-only plan identity, never as the one that provisions and deploys
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      vars.ARM_PLAN_CLIENT_ID != ''
+      vars.ARM_PLAN_CLIENT_ID != '' &&
+      vars.ARM_SUBSCRIPTION_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

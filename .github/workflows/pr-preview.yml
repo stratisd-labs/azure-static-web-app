@@ -7,7 +7,7 @@ name: Pull request preview
 # no preview and no Azure sign-in.
 #
 # It signs in as the pull request identity (ARM_PLAN_CLIENT_ID) and is skipped until that
-# variable is set. It is also skipped in the template repository itself, which is never
+# variable and ARM_SUBSCRIPTION_ID (which setup sets on the repository) are set. It is also skipped in the template repository itself, which is never
 # provisioned. Previews run the pull request's code, so only same-repository pull requests
 # get one.
 
@@ -39,7 +39,8 @@ jobs:
       github.event.action != 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.repository != 'stratisd-labs/azure-static-web-app' &&
-      vars.ARM_PLAN_CLIENT_ID != ''
+      vars.ARM_PLAN_CLIENT_ID != '' &&
+      vars.ARM_SUBSCRIPTION_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -99,7 +100,8 @@ jobs:
       github.event.action == 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.repository != 'stratisd-labs/azure-static-web-app' &&
-      vars.ARM_PLAN_CLIENT_ID != ''
+      vars.ARM_PLAN_CLIENT_ID != '' &&
+      vars.ARM_SUBSCRIPTION_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
