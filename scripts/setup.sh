@@ -126,14 +126,26 @@ subject_prefix="${sub_prefix:-repo:$repo}"
 # managed identity takes 20 federated credentials, and this repository adds one to each of the
 # two (see the README for starting a second pair). Azure rejects credentials written to one
 # identity at the same time, so don't run this script for several repositories in parallel
-credential_prefix="gh-$(printf '%s' "$repo" | tr '/' '-')"
+# Azure takes letters, digits, - and _ in the name, up to 120 characters. Two repositories can
+# still give the same name (a.b/c and a-b/c), which ensure_federated_credential catches
+credential_prefix=$(printf 'gh-%s' "$repo" | tr -c 'A-Za-z0-9_\n-' '-' | cut -c1-100)
 
 # ensure_federated_credential <identity> <identity resource group> <identity subscription>
-# <name> <subject>: adds the credential to a shared identity, or updates its subject
+# <name> <subject> <plain subject>: adds the credential to a shared identity. An existing one
+# with another subject is updated only when it belongs to this repository, that is the same
+# subject in the other format (<plain subject> is the format with the repository's name, and
+# immutable IDs are the other). Anything else is another repository's credential: stop,
+# because updating it would move that repository's trust here
 ensure_federated_credential() {
   if current_subject=$(az identity federated-credential show --name "$4" --identity-name "$1" \
     --resource-group "$2" --subscription "$3" --query subject -o tsv 2>/dev/null); then
     if [ "$current_subject" != "$5" ]; then
+      current_plain=$(printf '%s' "$current_subject" | sed 's/@[0-9][0-9]*//g' | tr '[:upper:]' '[:lower:]')
+      own_plain=$(printf '%s' "$6" | tr '[:upper:]' '[:lower:]')
+      if [ "$current_plain" != "$own_plain" ]; then
+        echo "Error: the federated credential $4 on $1 trusts $current_subject, which is not this repository. Two repositories share this name, or the credential was changed by hand. Nothing more was changed; remove it or fix it by hand, then run this script again." >&2
+        exit 1
+      fi
       echo "Updating federated credential $4 to $5"
       az identity federated-credential update --name "$4" --identity-name "$1" \
         --resource-group "$2" --subscription "$3" \
@@ -154,9 +166,11 @@ ensure_federated_credential() {
 # repository (the workflow never runs the plan for forks). The identity that can write has no
 # pull request credential, and the pull request identity has no production one
 ensure_federated_credential "$identity_name" "$identity_rg" "$identity_subscription" \
-  "$credential_prefix-production" "$subject_prefix:environment:production"
+  "$credential_prefix-production" "$subject_prefix:environment:production" \
+  "repo:$repo:environment:production"
 ensure_federated_credential "$plan_identity_name" "$plan_identity_rg" "$plan_identity_subscription" \
-  "$credential_prefix-pull-request" "$subject_prefix:pull_request"
+  "$credential_prefix-pull-request" "$subject_prefix:pull_request" \
+  "repo:$repo:pull_request"
 
 # The production environment, which the credential above trusts. It only deploys from main:
 # without a branch rule, a workflow on any pushed branch that names the environment could sign
