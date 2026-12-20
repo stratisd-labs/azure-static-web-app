@@ -158,7 +158,7 @@ find_identity() {
   find_failed=0
   for find_subscription in $find_subscriptions; do
     if find_result=$(az identity list --subscription "$find_subscription" \
-      --query "[?clientId=='$find_client_id'] | [0].[name, resourceGroup, principalId]" -o tsv 2>/dev/null); then
+      --query "[?clientId=='$find_client_id'] | [0:1].[name, resourceGroup, principalId]" -o tsv 2>/dev/null); then
       if [ -n "$find_result" ]; then
         found_identity_name=$(printf '%s\n' "$find_result" | cut -f1)
         found_identity_rg=$(printf '%s\n' "$find_result" | cut -f2)
