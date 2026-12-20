@@ -52,6 +52,7 @@ if [ "$plan_sp_object_id" = "$sp_object_id" ]; then
   echo "Error: ARM_CLIENT_ID and ARM_PLAN_CLIENT_ID are the same identity: pull requests must not sign in as the identity that writes. Nothing was changed." >&2
   exit 1
 fi
+check_deploy_identity "$identity_name" "$identity_rg" "$identity_subscription"
 
 # The identities only get roles on this project's two resource groups, and on the state
 # storage account with a data-plane role, never wider. The groups and the account are created

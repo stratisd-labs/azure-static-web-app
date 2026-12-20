@@ -178,6 +178,33 @@ find_identity() {
   return 1
 }
 
+# check_deploy_identity <name> <resource group> <subscription>: stops when the deploy identity
+# holds a federated credential that a pull request, or the plan environment, can sign in with.
+# That identity writes state and deploys, so such a credential, whichever repository it was
+# added for, would let pull request code sign in as it. Setup does not delete credentials of
+# a shared identity: it names the credential and stops, before any change
+check_deploy_identity() {
+  if ! deploy_credentials=$(az identity federated-credential list --identity-name "$1" \
+    --resource-group "$2" --subscription "$3" --query "[].[name, subject]" -o tsv); then
+    echo "Error: could not list the federated credentials of $1. Nothing was changed." >&2
+    return 1
+  fi
+  deploy_unsafe=false
+  while IFS="$(printf '\t')" read -r deploy_cred_name deploy_cred_subject; do
+    case "$deploy_cred_subject" in
+      *:pull_request | *:pull_request:* | *:environment:plan)
+        echo "Error: the deploy identity $1 has the federated credential $deploy_cred_name, which trusts $deploy_cred_subject. Pull requests would sign in as the identity that writes. Delete that credential, then run this script again. Nothing was changed." >&2
+        deploy_unsafe=true
+        ;;
+    esac
+  done <<EOF
+$deploy_credentials
+EOF
+  if [ "$deploy_unsafe" = true ]; then
+    return 1
+  fi
+}
+
 # retry <attempts> <seconds> <command...>: new identities and role assignments can take
 # a while to replicate, so try again a few times before giving up
 retry() {
