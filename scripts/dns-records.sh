@@ -42,6 +42,15 @@ if [ "$state_container_exists" != "true" ]; then
   apply_first
 fi
 
+# With the container but no state blob, terraform output would take a lease and write an empty
+# state, which a read-only sign-in is not allowed to do. So only an existing blob goes on
+state_blob_exists=$(az storage blob exists --auth-mode login --account-name "$state_account" \
+  --container-name "$state_container" --name "$state_key" --subscription "$TF_VAR_subscription_id" \
+  --query exists -o tsv)
+if [ "$state_blob_exists" != "true" ]; then
+  apply_first
+fi
+
 # init only reads the backend: it does not lock or write the state
 terraform -chdir=infra init -input=false -reconfigure \
   -backend-config="resource_group_name=$state_rg" \
