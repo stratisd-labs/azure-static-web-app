@@ -155,14 +155,16 @@ Old names, with `<suffix>` unchanged (it does not depend on the domain):
 **Keep the old names.** This changes nothing in Azure.
 
 1. Set `TFSTATE_RESOURCE_GROUP` and `TFSTATE_STORAGE_ACCOUNT` to the old state names, in `.env` and as GitHub variables, so the existing state is used.
-2. Remove the domain from the app names again: in `infra/main.tf` (the resource group data source and the Static Web App `name`) and in `app_resource_group` in `scripts/common.sh`.
+2. Remove the domain from the app names again: in `infra/main.tf` (the resource group data source and the Static Web App `name`) and in `app_resource_group` and `app_name` in `scripts/common.sh`. `deploy.sh` and `preview.sh` look the app up by `app_name`, so without this they find no deployment token.
 3. Run `terraform plan` (or `plan.sh`) and check that it shows no replacement of the app.
+4. Set `preview_role` in `scripts/setup.sh` back to its old name too (`swa-preview-deployer-<project>-<environment>-<location_short>-<suffix>`), otherwise `setup.sh` creates a second preview role next to the old one.
 
 **Move to the new names.** The Static Web App is created again, so it gets a new default hostname and a new deployment token, and the site is unavailable at the old name once the old app is deleted.
 
-1. Run `provision.sh` with the old `TFSTATE_*` values still unset. It creates the new state storage, resource group and Static Web App.
-2. Deploy the site, check it, and point the custom domain's DNS records at the new app (`dns-records.sh` shows them).
-3. With the old `TFSTATE_*` values and the old app names (steps 1 and 2 above) in a separate checkout, run `terraform destroy` to remove the old app. Then delete the old state resource group and, if nothing else is in it, the old app resource group.
+1. Leave `custom_domain` empty, run `provision.sh` with the old `TFSTATE_*` values unset. It creates the new state storage, resource group and Static Web App. The new app cannot take a custom domain the old app still holds.
+2. Deploy the site and check it on the new default hostname.
+3. With the old `TFSTATE_*` values and the old names (steps 1 and 2 above) in a separate checkout, run `terraform destroy` to remove the old app and its custom domain. Then delete the old state resource group, the old app resource group if nothing else is in it, and the old preview role (`swa-preview-deployer-<project>-<environment>-<location_short>-<suffix>`, in the tenant).
+4. Point the DNS records at the new app, set `custom_domain` and run `provision.sh` again. `dns-records.sh` shows the records. With `cname-delegation`, Azure checks the CNAME when the domain is added, so the DNS change has to come first. The domain is down between step 3 and the end of this step.
 
 Existing resources keep their old tags until they are retagged; see the tags note above.
 
