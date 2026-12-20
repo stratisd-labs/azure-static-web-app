@@ -209,7 +209,7 @@ It reuses whatever already exists, so it is safe to run again. Run it for one re
 
 ### Repository variables
 
-These live in **Settings → Secrets and variables → Actions → Variables**. None of them are secrets. Until `ARM_CLIENT_ID` is set, the workflow is skipped instead of failing. A variable of the repository wins over one of the organization with the same name, which is how GitHub resolves them for the workflows and how `setup.sh` reads them.
+These live in **Settings → Secrets and variables → Actions → Variables**. None of them are secrets. Until `ARM_CLIENT_ID` and `ARM_SUBSCRIPTION_ID` are set, the workflow is skipped instead of failing. `ARM_SUBSCRIPTION_ID` is the one `setup.sh` writes to the repository, so a repository that has not run setup skips every job that signs in to Azure, even when the organization sets the identity variables. A variable of the repository wins over one of the organization with the same name, which is how GitHub resolves them for the workflows and how `setup.sh` reads them.
 
 | Name                      | Value                                                                    | Set on                                      |
 | ------------------------- | ------------------------------------------------------------------------ | ------------------------------------------- |
@@ -240,11 +240,11 @@ On a new project, the first push after setting the variables runs both jobs only
 
 A badly formatted Terraform file, an invalid configuration or a shellcheck error fails the run.
 
-The plan reads the real state and is shown as one comment on the pull request, which is updated on each push (it is also in the run's summary). It never applies anything and takes no state lock, so it never blocks a deploy. The same plan runs locally with `sh scripts/plan.sh`. Until the project has been provisioned there is no state to read, and the comment says so instead of failing. An Azure error (for example a missing role) is not mistaken for that: the plan fails and says why. The plan job is skipped until the repository variables are set, like the deploy workflow.
+The plan reads the real state and is shown as one comment on the pull request, which is updated on each push (it is also in the run's summary). It never applies anything and takes no state lock, so it never blocks a deploy. The same plan runs locally with `sh scripts/plan.sh`. Until the project has been provisioned there is no state to read, and the comment says so instead of failing. An Azure error (for example a missing role) is not mistaken for that: the plan fails and says why. The plan job is skipped until `ARM_PLAN_CLIENT_ID` and `ARM_SUBSCRIPTION_ID` are set, like the deploy workflow.
 
 **Pull requests from forks never sign in to Azure** and never run the plan: their code gets only the checks above.
 
-**Pull requests sign in as a separate identity** (the one in `ARM_PLAN_CLIENT_ID`), not as the one that provisions and deploys. For the plan it only reads: Reader on the two resource groups and `Storage Blob Data Reader` on the state. Pull request code can run during a plan (a Terraform `external` data source or `local-exec` runs commands), so the identity cannot change your infrastructure. Because it only reads, the plan compares your change with the state recorded by the last provision and does **not** refresh it from Azure: it shows what your change would do, and does not show drift made outside Terraform. The plan job is skipped until `ARM_PLAN_CLIENT_ID` is set.
+**Pull requests sign in as a separate identity** (the one in `ARM_PLAN_CLIENT_ID`), not as the one that provisions and deploys. For the plan it only reads: Reader on the two resource groups and `Storage Blob Data Reader` on the state. Pull request code can run during a plan (a Terraform `external` data source or `local-exec` runs commands), so the identity cannot change your infrastructure. Because it only reads, the plan compares your change with the state recorded by the last provision and does **not** refresh it from Azure: it shows what your change would do, and does not show drift made outside Terraform. The plan job is skipped until `ARM_PLAN_CLIENT_ID` and `ARM_SUBSCRIPTION_ID` are set.
 
 What this identity can still reach, so know it before you give anyone write access: the state, which holds the Static Web App's deployment token, and, for previews (below), the token itself through a custom role. The token is a secret that can publish to the site, production included. A pull request's code can use it, so only give write access to people you would trust with that, and review changes to `.github/workflows/` and `infra/` before relying on a plan or a preview. For stronger isolation, run these jobs in a GitHub environment that needs a reviewer's approval, and trust that environment's credential instead of the pull request one.
 
@@ -258,7 +258,7 @@ The comment and the run summary are public on a public repository, so the plan i
 - **Each push** deploys to the same preview, at the same URL, and posts nothing again.
 - **Closing or merging** deletes the preview environment, and the comment is changed to say so.
 
-Pull requests from forks get no preview and no Azure sign-in. The production site is never touched: the preview script refuses the production environment, and a preview is a separate environment with its own URL. The workflow is skipped until `ARM_PLAN_CLIENT_ID` is set, and it is skipped in the template repository itself, which is never provisioned.
+Pull requests from forks get no preview and no Azure sign-in. The production site is never touched: the preview script refuses the production environment, and a preview is a separate environment with its own URL. The workflow is skipped until `ARM_PLAN_CLIENT_ID` and `ARM_SUBSCRIPTION_ID` are set, and it is skipped in the template repository itself, which is never provisioned.
 
 The same scripts run locally: `sh scripts/preview.sh deploy pr12` prints the preview URL, and `sh scripts/preview.sh delete pr12` removes it. The name is letters and digits only, 16 characters at most.
 

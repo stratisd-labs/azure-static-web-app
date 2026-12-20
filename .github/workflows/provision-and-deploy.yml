@@ -27,8 +27,9 @@ defaults:
 jobs:
   changes:
     name: Detect changes
-    # Skipped until the repository variables are set (e.g. right after creating it from the template)
-    if: vars.ARM_CLIENT_ID != ''
+    # Skipped until ARM_SUBSCRIPTION_ID, which setup sets on the repository, is set (e.g. right after
+    # creating it from the template), even when the organization sets the identity variables
+    if: vars.ARM_CLIENT_ID != '' && vars.ARM_SUBSCRIPTION_ID != ''
     runs-on: ubuntu-latest
     outputs:
       infra: ${{ steps.filter.outputs.infra }}
