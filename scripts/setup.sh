@@ -28,7 +28,9 @@ fi
 # that can't be found, stops the script here
 resolve_shared_identity "$repo"
 subscription_tenant=$(az account show --subscription "$TF_VAR_subscription_id" --query tenantId -o tsv)
-if [ "$subscription_tenant" != "$shared_tenant_id" ]; then
+subscription_tenant=$(printf '%s' "$subscription_tenant" | tr '[:upper:]' '[:lower:]')
+shared_tenant_lc=$(printf '%s' "$shared_tenant_id" | tr '[:upper:]' '[:lower:]')
+if [ "$subscription_tenant" != "$shared_tenant_lc" ]; then
   echo "Error: ARM_TENANT_ID is not the tenant of subscription $TF_VAR_subscription_id. Nothing was changed." >&2
   exit 1
 fi

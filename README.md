@@ -205,6 +205,8 @@ You need rights to assign roles on the subscription and to write federated crede
 
 It reuses whatever already exists, so it is safe to run again. Run it for one repository at a time: Azure rejects credentials written to one identity at the same time.
 
+**A project set up with an earlier version of the template** has its own app registrations and repository variables, and there is no migration script. To move it: delete the repository variables `ARM_CLIENT_ID`, `ARM_PLAN_CLIENT_ID` and `ARM_TENANT_ID`, so the organization ones apply; run `sh scripts/setup.sh`; then delete the old app registrations `sp-<project>-github` and `sp-<project>-github-plan`, which removes their credentials and role assignments.
+
 **One pair of identities holds 20 repositories.** A managed identity takes at most 20 federated credentials, and every repository uses one on each identity. For the 21st repository, create a second pair (for example with the suffix `-02`) and set `ARM_CLIENT_ID` and `ARM_PLAN_CLIENT_ID` as variables of that repository. Setup then uses those. The same applies to a project that needs identities of its own for any other reason.
 
 ### Repository variables

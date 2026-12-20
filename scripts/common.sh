@@ -153,18 +153,28 @@ find_identity() {
   found_identity_name=""
   # Azure returns client IDs in lower case and the query compares exactly
   find_client_id=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-  for find_subscription in $(az account list --query "[?state=='Enabled'].id" -o tsv); do
-    find_result=$(az identity list --subscription "$find_subscription" \
-      --query "[?clientId=='$find_client_id'] | [0].[name, resourceGroup, principalId]" -o tsv 2>/dev/null || true)
-    if [ -n "$find_result" ]; then
-      found_identity_name=$(printf '%s\n' "$find_result" | cut -f1)
-      found_identity_rg=$(printf '%s\n' "$find_result" | cut -f2)
-      found_identity_principal_id=$(printf '%s\n' "$find_result" | cut -f3)
-      found_identity_subscription="$find_subscription"
-      return 0
+  find_subscriptions=$(az account list --query "[?state=='Enabled'].id" -o tsv) ||
+    { echo "Error: could not list your Azure subscriptions (az account list); run az login. Nothing was changed." >&2; return 1; }
+  find_failed=0
+  for find_subscription in $find_subscriptions; do
+    if find_result=$(az identity list --subscription "$find_subscription" \
+      --query "[?clientId=='$find_client_id'] | [0].[name, resourceGroup, principalId]" -o tsv 2>/dev/null); then
+      if [ -n "$find_result" ]; then
+        found_identity_name=$(printf '%s\n' "$find_result" | cut -f1)
+        found_identity_rg=$(printf '%s\n' "$find_result" | cut -f2)
+        found_identity_principal_id=$(printf '%s\n' "$find_result" | cut -f3)
+        found_identity_subscription="$find_subscription"
+        return 0
+      fi
+    else
+      find_failed=$((find_failed + 1))
     fi
   done
-  echo "Error: no managed identity with client ID $1 in the subscriptions you can see (az account list). Sign in with an account that can read it. Nothing was changed." >&2
+  if [ "$find_failed" -gt 0 ]; then
+    echo "Error: no managed identity with client ID $1 in the subscriptions that could be read, and $find_failed subscription(s) could not be read (az identity list failed: an expired sign-in or a missing permission). Run az login or ask for read access, and try again. Nothing was changed." >&2
+  else
+    echo "Error: no managed identity with client ID $1 in the subscriptions you can see (az account list). Sign in with an account that can read it. Nothing was changed." >&2
+  fi
   return 1
 }
 
