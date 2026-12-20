@@ -31,12 +31,12 @@ web/                The site itself (a placeholder page, a 404 page and staticwe
 
 ### 1. Set the project name
 
-Resource names are derived from the `project`, `environment` and `location_short` variables:
+Resource names follow `<type>-<project>-<domain>-<environment>-<location_short>`, the same rule as the Vercel template, and are derived from the `project`, `domain`, `environment` and `location_short` variables:
 
 | Resource       | Name                                             |
 | -------------- | ------------------------------------------------ |
-| Resource group | `rg-<project>-<environment>-<location_short>`    |
-| Static Web App | `stapp-<project>-<environment>-<location_short>` |
+| Resource group | `rg-<project>-<domain>-<environment>-<location_short>`    |
+| Static Web App | `stapp-<project>-<domain>-<environment>-<location_short>` |
 
 Change the `default` of `project` in [infra/variables.tf](infra/variables.tf). It is `web-app` out of the box, so **change it for every new project**, otherwise resources will clash with other projects created from this template. The scripts refuse to run until it is changed. Use lowercase letters, numbers and hyphens.
 
@@ -48,6 +48,7 @@ The other variables can be changed the same way:
 | ----------------- | ------------ | ------------------------------------------------ |
 | `subscription_id` |              | Azure subscription to deploy into (see below)    |
 | `project`         | `web-app`    | Project name used in resource names and tags     |
+| `domain`          | `web`        | The part of the app the project serves, `web` or `shared`; used in resource names and tags. A closed list: add yours in `variables.tf` first |
 | `environment`     | `prod`       | Environment name used in resource names and tags |
 | `location`        | `westeurope` | Azure region for all resources                   |
 | `location_short`  | `weu`        | Short region code used in resource names         |
@@ -121,11 +122,11 @@ Terraform state is kept in an Azure Storage account so that local runs and GitHu
 
 | Resource         | Name                                              |
 | ---------------- | ------------------------------------------------- |
-| Resource group   | `rg-<project>-tfstate-<location_short>`           |
-| Storage account  | `st<project>tf<suffix>` (letters and digits only) |
+| Resource group   | `rg-<project>-<domain>-global-<location_short>`   |
+| Storage account  | `st<project><domain>tf<suffix>` (letters and digits only) |
 | Container / blob | `tfstate` / `terraform.tfstate`                   |
 
-Storage account names must be globally unique, so `<suffix>` is derived from the subscription ID and project name. It is the same on every run and every machine. 
+Storage account names must be globally unique, so `<suffix>` is derived from the subscription ID and project name. It is the same on every run and every machine. The account name has at most 24 characters, so `project` and `domain` share 12 letters and digits; the scripts stop with a message before creating anything when the name is longer. 
 The state is read and written with Entra ID sign-in, not with a storage key:
 
 - **Shared-key access is off** on the account, so a leaked account key opens nothing.
@@ -279,6 +280,6 @@ Run `provision.sh` first on a fresh clone so Terraform is initialised against th
 This removes the Static Web App but leaves both resource groups in place, because the scripts created them. Once you no longer need them, remove them too, together with the state:
 
 ```sh
-az group delete --name rg-<project>-<environment>-<location_short>
-az group delete --name rg-<project>-tfstate-<location_short>
+az group delete --name rg-<project>-<domain>-<environment>-<location_short>
+az group delete --name rg-<project>-<domain>-global-<location_short>
 ```

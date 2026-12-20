@@ -66,6 +66,7 @@ fi
 export TF_VAR_managedby
 
 project="${TF_VAR_project:-$(tf_default project)}"
+domain="${TF_VAR_domain:-$(tf_default domain)}"
 environment="${TF_VAR_environment:-$(tf_default environment)}"
 location="${TF_VAR_location:-$(tf_default location)}"
 location_short="${TF_VAR_location_short:-$(tf_default location_short)}"
@@ -76,17 +77,34 @@ if [ "$project" = "web-app" ]; then
   exit 1
 fi
 
-# Resource names; keep in sync with infra/main.tf
-app_resource_group="rg-$project-$environment-$location_short"
-app_name="stapp-$project-$environment-$location_short"
+# The domain is part of every name. infra/variables.tf holds the closed list; here it only has to
+# make a valid name
+case "$domain" in
+  "" | *[!abcdefghijklmnopqrstuvwxyz0123456789]*)
+    echo "Error: domain must be lower case letters and digits (see infra/variables.tf)" >&2
+    exit 1
+    ;;
+esac
 
-# Terraform state storage. The account name must be globally unique, 3-24 lowercase
-# letters and digits, so it gets a stable suffix derived from the subscription and project
+# Resource names, <type>-<project>-<domain>-<environment>-<region>; keep in sync with infra/main.tf
+app_resource_group="rg-$project-$domain-$environment-$location_short"
+app_name="stapp-$project-$domain-$environment-$location_short"
+
+# Terraform state storage. State is an environment of its own (`global`). The account name must
+# be globally unique, 3-24 lowercase letters and digits, so it gets a stable suffix derived from
+# the subscription and project. Without a hyphen, st + project + domain + tf + the 8 character
+# suffix leave 12 characters for the project and the domain together
 state_suffix=$(printf '%08x' "$(printf '%s/%s' "$TF_VAR_subscription_id" "$project" | cksum | cut -d' ' -f1)")
-state_rg="${TFSTATE_RESOURCE_GROUP:-rg-$project-tfstate-$location_short}"
-state_account="${TFSTATE_STORAGE_ACCOUNT:-st$(printf '%s' "$project" | tr -cd 'a-z0-9' | cut -c1-12)tf$state_suffix}"
+state_rg="${TFSTATE_RESOURCE_GROUP:-rg-$project-$domain-global-$location_short}"
+state_account="${TFSTATE_STORAGE_ACCOUNT:-st$(printf '%s%s' "$project" "$domain" | tr -cd 'a-z0-9')tf$state_suffix}"
 state_container="${TFSTATE_CONTAINER:-tfstate}"
 state_key="${TFSTATE_KEY:-terraform.tfstate}"
+
+# Checked here, before anything is created: Azure refuses a longer name
+if [ "${#state_account}" -gt 24 ]; then
+  echo "Error: the state storage account name $state_account has ${#state_account} characters, Azure allows 24. The project and the domain share 12 letters and digits: shorten project in infra/variables.tf (or set TFSTATE_STORAGE_ACCOUNT)." >&2
+  exit 1
+fi
 
 # Days that deleted state blobs and containers stay recoverable
 state_retention_days=14
@@ -233,14 +251,14 @@ retry() {
 }
 
 # with_tags <environment tag> <command...>: runs the command with the project's tags added as
-# --tags. The keys are the same as in the Vercel template: app, environment, region, managedby,
-# hosted and owner (Azure has no separate domain part in its names, so no domain tag). The tags
+# --tags. The keys are the same as in the Vercel template: app, domain, environment, region,
+# managedby, hosted and owner. The tags
 # go on the create call itself: a tag policy with the deny effect refuses a resource group or
 # account that is created first and tagged afterwards
 with_tags() {
   with_tags_environment=$1
   shift
-  set -- "$@" --tags "app=$project" "environment=$with_tags_environment" "region=$location_short" \
+  set -- "$@" --tags "app=$project" "domain=$domain" "environment=$with_tags_environment" "region=$location_short" \
     "hosted=azure"
   if [ -n "$TF_VAR_managedby" ]; then
     set -- "$@" "managedby=$TF_VAR_managedby"
