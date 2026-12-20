@@ -137,7 +137,9 @@ resolve_shared_identity() {
       return 1
     fi
   done
-  if [ "$shared_client_id" = "$shared_plan_client_id" ]; then
+  shared_client_lc=$(printf '%s' "$shared_client_id" | tr '[:upper:]' '[:lower:]')
+  shared_plan_client_lc=$(printf '%s' "$shared_plan_client_id" | tr '[:upper:]' '[:lower:]')
+  if [ "$shared_client_lc" = "$shared_plan_client_lc" ]; then
     echo "Error: ARM_PLAN_CLIENT_ID must be a different identity from ARM_CLIENT_ID: pull requests must not sign in as the identity that writes. Nothing was changed." >&2
     return 1
   fi
