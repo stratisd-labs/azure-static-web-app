@@ -19,7 +19,7 @@ fi
 
 # State storage does not exist yet: setup creates it
 state_missing() {
-  echo "State storage not found: run setup.sh first, then apply, then run this again."
+  echo "State storage not found: run setup.sh (or provision.sh) to create it, then run this again."
   exit 0
 }
 
