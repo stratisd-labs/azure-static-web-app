@@ -33,8 +33,8 @@ web/                The site itself (a placeholder page, a 404 page and staticwe
 
 Resource names follow `<type>-<project>-<domain>-<environment>-<location_short>`, the same rule as the Vercel template, and are derived from the `project`, `domain`, `environment` and `location_short` variables:
 
-| Resource       | Name                                             |
-| -------------- | ------------------------------------------------ |
+| Resource       | Name                                                      |
+| -------------- | --------------------------------------------------------- |
 | Resource group | `rg-<project>-<domain>-<environment>-<location_short>`    |
 | Static Web App | `stapp-<project>-<domain>-<environment>-<location_short>` |
 
@@ -120,13 +120,13 @@ Adjust `exclude` to the folders your build writes assets to, so that a missing a
 
 Terraform state is kept in an Azure Storage account so that local runs and GitHub Actions share it. Each project gets its own, which `provision.sh` (or `setup.sh`, whichever runs first) creates:
 
-| Resource         | Name                                              |
-| ---------------- | ------------------------------------------------- |
-| Resource group   | `rg-<project>-<domain>-global-<location_short>`   |
+| Resource         | Name                                                      |
+| ---------------- | --------------------------------------------------------- |
+| Resource group   | `rg-<project>-<domain>-global-<location_short>`           |
 | Storage account  | `st<project><domain>tf<suffix>` (letters and digits only) |
-| Container / blob | `tfstate` / `terraform.tfstate`                   |
+| Container / blob | `tfstate` / `terraform.tfstate`                           |
 
-Storage account names must be globally unique, so `<suffix>` is derived from the subscription ID and project name. It is the same on every run and every machine. The account name has at most 24 characters, so `project` and `domain` share 12 letters and digits; the scripts stop with a message before creating anything when the name is longer. 
+Storage account names must be globally unique, so `<suffix>` is derived from the subscription ID and project name. It is the same on every run and every machine. The account name has at most 24 characters, so `project` and `domain` share 12 letters and digits; the scripts stop with a message before creating anything when the name is longer.
 The state is read and written with Entra ID sign-in, not with a storage key:
 
 - **Shared-key access is off** on the account, so a leaked account key opens nothing.
@@ -138,6 +138,33 @@ The state is read and written with Entra ID sign-in, not with a storage key:
 The state lives outside the app's resource group on purpose: `terraform destroy` must not delete its own state.
 
 To use an existing account instead, set `TFSTATE_RESOURCE_GROUP`, `TFSTATE_STORAGE_ACCOUNT`, `TFSTATE_CONTAINER` and `TFSTATE_KEY` (in `.env` and as GitHub variables). The script still creates them if they don't exist, and it applies the settings above to the account, shared-key access off included. Anything else that reads that account with a key stops working.
+
+#### Projects made before the domain part
+
+The domain part changed the default names. For a project made from an earlier version of the template, the next `provision.sh` run would find no state at the new names, so it would create new, empty state storage and a second Static Web App, and the old ones would stay behind. Pick one of these before running it again.
+
+Old names, with `<suffix>` unchanged (it does not depend on the domain):
+
+| Resource              | Old name                                         |
+| --------------------- | ------------------------------------------------ |
+| State resource group  | `rg-<project>-tfstate-<location_short>`          |
+| State storage account | `st<project, first 12 characters>tf<suffix>`     |
+| App resource group    | `rg-<project>-<environment>-<location_short>`    |
+| Static Web App        | `stapp-<project>-<environment>-<location_short>` |
+
+**Keep the old names.** This changes nothing in Azure.
+
+1. Set `TFSTATE_RESOURCE_GROUP` and `TFSTATE_STORAGE_ACCOUNT` to the old state names, in `.env` and as GitHub variables, so the existing state is used.
+2. Remove the domain from the app names again: in `infra/main.tf` (the resource group data source and the Static Web App `name`) and in `app_resource_group` in `scripts/common.sh`.
+3. Run `terraform plan` (or `plan.sh`) and check that it shows no replacement of the app.
+
+**Move to the new names.** The Static Web App is created again, so it gets a new default hostname and a new deployment token, and the site is unavailable at the old name once the old app is deleted.
+
+1. Run `provision.sh` with the old `TFSTATE_*` values still unset. It creates the new state storage, resource group and Static Web App.
+2. Deploy the site, check it, and point the custom domain's DNS records at the new app (`dns-records.sh` shows them).
+3. With the old `TFSTATE_*` values and the old app names (steps 1 and 2 above) in a separate checkout, run `terraform destroy` to remove the old app. Then delete the old state resource group and, if nothing else is in it, the old app resource group.
+
+Existing resources keep their old tags until they are retagged; see the tags note above.
 
 ### 4. Configure local settings
 
