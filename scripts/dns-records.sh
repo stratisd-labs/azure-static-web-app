@@ -29,11 +29,11 @@ apply_first() {
 }
 
 # Before setup has run there is no state storage. The state is read in steps, each announced
-# with a line first, so a slow step never looks hung. The first checks only ask Azure's
-# management API whether the state resource group, storage account and container exist: a data
-# call to a storage account that does not exist retries its name for about a minute and then
-# fails with a DNS error. Every az call is a plain assignment, so an Azure error (a missing
-# role, the wrong identity) stops the script instead of passing as "no"
+# with a line first, so a slow step never looks hung. The first check only asks Azure's
+# management API whether the state resource group and storage account exist: a data call to a
+# storage account that does not exist retries its name for about a minute and then fails with a
+# DNS error. Every az call is a plain assignment, so an Azure error (a missing role, the wrong
+# identity) stops the script instead of passing as "no"
 echo "Looking for the state storage of $project..."
 state_group_exists=$(az group exists --name "$state_rg" --subscription "$TF_VAR_subscription_id")
 state_account_found=""
@@ -44,11 +44,13 @@ fi
 if [ -z "$state_account_found" ]; then
   state_missing
 fi
+# Only provision.sh creates the container, so a missing one means apply first, not setup. This is
+# a data call, which is safe now that the account is known to exist
 state_container_exists=$(az storage container exists --name "$state_container" \
   --account-name "$state_account" --subscription "$TF_VAR_subscription_id" \
   --auth-mode login --query exists -o tsv)
 if [ "$state_container_exists" != "true" ]; then
-  state_missing
+  apply_first
 fi
 
 # With the container but no state blob, terraform output would take a lease and write an empty
