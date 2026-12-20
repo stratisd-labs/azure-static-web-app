@@ -54,6 +54,17 @@ if [ -z "$TF_VAR_owner" ] && [ -n "$RESOURCE_OWNER" ]; then
 fi
 export TF_VAR_owner
 
+# owner/repo from GITHUB_REPOSITORY (set by GitHub Actions), or from the origin remote. It is the
+# managedby tag; the tag is left out when there is no repository
+repo="$GITHUB_REPOSITORY"
+if [ -z "$repo" ]; then
+  repo=$(git remote get-url origin 2>/dev/null | sed -n 's#.*github\.com[:/]\(.*\)$#\1#p' | sed 's#\.git$##')
+fi
+if [ -z "$TF_VAR_managedby" ] && [ -n "$repo" ]; then
+  TF_VAR_managedby="$repo"
+fi
+export TF_VAR_managedby
+
 project="${TF_VAR_project:-$(tf_default project)}"
 environment="${TF_VAR_environment:-$(tf_default environment)}"
 location="${TF_VAR_location:-$(tf_default location)}"
@@ -221,13 +232,19 @@ retry() {
   done
 }
 
-# with_tags <managed_by> <command...>: runs the command with the project's tags added as
-# --tags. The tags go on the create call itself: a tag policy with the deny effect refuses a
-# resource group or account that is created first and tagged afterwards
+# with_tags <environment tag> <command...>: runs the command with the project's tags added as
+# --tags. The keys are the same as in the Vercel template: app, environment, region, managedby,
+# hosted and owner (Azure has no separate domain part in its names, so no domain tag). The tags
+# go on the create call itself: a tag policy with the deny effect refuses a resource group or
+# account that is created first and tagged afterwards
 with_tags() {
-  with_tags_managed_by=$1
+  with_tags_environment=$1
   shift
-  set -- "$@" --tags "project=$project" "environment=$environment" "managed_by=$with_tags_managed_by"
+  set -- "$@" --tags "app=$project" "environment=$with_tags_environment" "region=$location_short" \
+    "hosted=azure"
+  if [ -n "$TF_VAR_managedby" ]; then
+    set -- "$@" "managedby=$TF_VAR_managedby"
+  fi
   if [ -n "$TF_VAR_owner" ]; then
     set -- "$@" "owner=$TF_VAR_owner"
   fi
@@ -242,7 +259,7 @@ warn_without_owner() {
   fi
 }
 
-# ensure_resource_group <name> <managed_by>: creates the resource group, with its tags, when it
+# ensure_resource_group <name> <environment tag>: creates the resource group, with its tags, when it
 # is missing
 ensure_resource_group() {
   if [ "$(az group exists --name "$1" --subscription "$TF_VAR_subscription_id")" != "true" ]; then
@@ -256,8 +273,8 @@ ensure_resource_group() {
 # ensure_app_resource_group: Terraform only reads the app resource group, so the scripts
 # create it and keep its tags. Existing tags that are not listed here are left alone
 ensure_app_resource_group() {
-  ensure_resource_group "$app_resource_group" scripts
-  with_tags scripts az tag update \
+  ensure_resource_group "$app_resource_group" "$environment"
+  with_tags "$environment" az tag update \
     --resource-id "/subscriptions/$TF_VAR_subscription_id/resourceGroups/$app_resource_group" \
     --operation Merge --output none
 }
@@ -268,13 +285,13 @@ ensure_app_resource_group() {
 # so shared-key access is off. Versioning and soft delete keep earlier and deleted state
 # recoverable
 ensure_state_storage() {
-  ensure_resource_group "$state_rg" provision.sh
+  ensure_resource_group "$state_rg" global
 
   if ! az storage account show --name "$state_account" --resource-group "$state_rg" \
     --subscription "$TF_VAR_subscription_id" >/dev/null 2>&1; then
     warn_without_owner "the storage account $state_account"
     echo "Creating storage account $state_account"
-    with_tags provision.sh az storage account create --name "$state_account" --resource-group "$state_rg" \
+    with_tags global az storage account create --name "$state_account" --resource-group "$state_rg" \
       --subscription "$TF_VAR_subscription_id" --location "$location" \
       --sku Standard_LRS --kind StorageV2 --min-tls-version TLS1_2 \
       --allow-blob-public-access false --allow-shared-key-access false --output none

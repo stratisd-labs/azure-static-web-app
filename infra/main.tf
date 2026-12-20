@@ -1,9 +1,11 @@
 locals {
+  # Same tag keys as the Vercel template: app, environment, region, managedby, hosted and owner
   tags = merge({
-    project     = var.project
+    app         = var.project
     environment = var.environment
-    managed_by  = "terraform"
-  }, var.owner != "" ? { owner = var.owner } : {}, var.tags)
+    region      = var.location_short
+    hosted      = "azure"
+  }, var.managedby != "" ? { managedby = var.managedby } : {}, var.owner != "" ? { owner = var.owner } : {}, var.tags)
 }
 
 # The scripts create the resource group (and keep its tags), so the identity that runs
