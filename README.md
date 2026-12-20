@@ -11,7 +11,7 @@ infra/              Terraform for the Static Web App (it reads the resource grou
 scripts/            provision.sh - runs Terraform; deploy.sh - builds (if needed) and deploys web/;
                     plan.sh - shows what provision.sh would change, without changing anything;
                     preview.sh - deploys or deletes the preview environment of a pull request;
-                    create-service-principal.sh - sets up the identity GitHub Actions uses;
+                    setup.sh - one-time setup of a project: state storage, roles and sign-in for GitHub Actions;
                     common.sh - settings shared by all of them
 web/                The site itself (a placeholder page, a 404 page and staticwebapp.config.json to start with)
 .github/workflows/  provision-and-deploy.yml - provisions and deploys on push to main;
@@ -115,7 +115,7 @@ Adjust `exclude` to the folders your build writes assets to, so that a missing a
 
 ### 3. Terraform state storage
 
-Terraform state is kept in an Azure Storage account so that local runs and GitHub Actions share it. Each project gets its own, which `provision.sh` (or `create-service-principal.sh`, whichever runs first) creates:
+Terraform state is kept in an Azure Storage account so that local runs and GitHub Actions share it. Each project gets its own, which `provision.sh` (or `setup.sh`, whichever runs first) creates:
 
 | Resource         | Name                                              |
 | ---------------- | ------------------------------------------------- |
@@ -127,7 +127,7 @@ Storage account names must be globally unique, so `<suffix>` is derived from the
 The state is read and written with Entra ID sign-in, not with a storage key:
 
 - **Shared-key access is off** on the account, so a leaked account key opens nothing.
-- **Data access is a role.** An identity needs `Storage Blob Data Contributor` on the account. `create-service-principal.sh` gives it to the GitHub identity and to the person who runs the script.
+- **Data access is a role.** An identity needs `Storage Blob Data Contributor` on the account. `setup.sh` gives it to the GitHub identity and to the person who runs the script.
 - **Deleted state is recoverable.** Blob versioning is on, and soft delete is on for blobs and containers for 14 days, so earlier and deleted versions of the state can be restored.
 
 `provision.sh` applies these settings on every run, so a storage account made by an earlier version of the template gets them on its next run.
@@ -144,7 +144,7 @@ cp .env.example .env
 
 Nothing in it is required. It only holds optional overrides. `.env` is git-ignored.
 
-Locally, Terraform authenticates with your `az login` session, so the `ARM_*` service principal variables are optional. Set them only if you want to run as the service principal. Because the state uses Entra ID sign-in, your user needs the `Storage Blob Data Contributor` role on the state account. `create-service-principal.sh` and `provision.sh` assign it to you when you are allowed to assign roles; otherwise ask an owner of the subscription to.
+Locally, Terraform authenticates with your `az login` session, so `ARM_CLIENT_SECRET` is optional. Set it (with `ARM_CLIENT_ID` and `ARM_TENANT_ID`) only if you want to run as a service principal. Because the state uses Entra ID sign-in, your user needs the `Storage Blob Data Contributor` role on the state account. `setup.sh` and `provision.sh` assign it to you when you are allowed to assign roles; otherwise ask an owner of the subscription to.
 
 ### 5. Provision the infrastructure
 
@@ -177,56 +177,53 @@ One workflow, `provision-and-deploy.yml`, runs on push to `main`. It only runs t
 
 Running it manually (**Actions → Provision and deploy → Run workflow**) runs both jobs.
 
-Both jobs run in the GitHub `production` environment. `create-service-principal.sh` creates it when the GitHub CLI is signed in, and the workflow creates it on its first run otherwise. The script restricts it to deployments from `main` (a branch rule), because the credential trusts the environment, not a branch: without the rule, a workflow on any pushed branch that names `production` could sign in to Azure. Re-running the script applies the rule to an environment that already exists and keeps the reviewers, wait timer, self-review and administrator-bypass settings you added (an environment restricted to protected branches is switched to the `main` rule). To require a reviewer before a push to `main` provisions or deploys, add them under **Settings → Environments → production**. The workflow does not need to change.
+Both jobs run in the GitHub `production` environment. `setup.sh` creates it when the GitHub CLI is signed in, and the workflow creates it on its first run otherwise. The script restricts it to deployments from `main` (a branch rule), because the credential trusts the environment, not a branch: without the rule, a workflow on any pushed branch that names `production` could sign in to Azure. Re-running the script applies the rule to an environment that already exists and keeps the reviewers, wait timer, self-review and administrator-bypass settings you added (an environment restricted to protected branches is switched to the `main` rule). To require a reviewer before a push to `main` provisions or deploys, add them under **Settings → Environments → production**. The workflow does not need to change.
 
-### Service principal
+### Sign-in from GitHub Actions
 
-Both jobs sign in to Azure as a service principal using [OpenID Connect](https://learn.microsoft.com/azure/developer/github/connect-from-azure-openid-connect): GitHub issues a short-lived token for each run, so there is no client secret to store or rotate.
+Both jobs sign in to Azure with [OpenID Connect](https://learn.microsoft.com/azure/developer/github/connect-from-azure-openid-connect): GitHub issues a short-lived token for each run, so there is no client secret to store or rotate. They sign in as two **shared** user-assigned managed identities that you create once for all your GitHub repositories, not per project:
 
-Create one per project from the repository root, or use the **Create GitHub service principal** VS Code task:
+- the **deploy identity** provisions and deploys. It is trusted only from the `production` environment of a repository, which only deploys from `main`
+- the **pull request identity** reads the state and the resources for the plan and deploys previews. It is trusted only from pull requests of a repository and can never write the state or touch production
+
+The template creates neither of them and names neither of them. It reads their client IDs, and the tenant, from variables (see below). Create them once, with the roles and credentials of every project coming from that project's own `setup.sh`.
+
+Set up a project from the repository root, or use the **Set up the project (setup.sh)** VS Code task:
 
 ```sh
-sh scripts/create-service-principal.sh
+sh scripts/setup.sh
 ```
 
-You need rights to create app registrations in Entra ID and to assign roles on the subscription. The script:
+You need rights to assign roles on the subscription and to write federated credentials on the two identities, and the GitHub CLI signed in (`gh auth login`) to read the variables. The script first reads `ARM_CLIENT_ID`, `ARM_PLAN_CLIENT_ID` and `ARM_TENANT_ID`, finds the two identities, and stops before changing anything if a variable is missing or an identity can't be found. Then it:
 
-- creates two app registrations and service principals: `sp-<project>-github`, which provisions and deploys, and `sp-<project>-github-plan`, the pull request identity, which reads and manages previews but can't change anything else
-- registers the `Microsoft.Web` and `Microsoft.Storage` resource providers, which the identity can't do itself
+- registers the `Microsoft.Web` and `Microsoft.Storage` resource providers, which the identities can't do themselves
 - creates the app and state resource groups and the state storage account
-- gives `sp-<project>-github` Contributor on those two resource groups **only**, and `Storage Blob Data Contributor` on the state account. It gives `sp-<project>-github-plan` Reader on the two groups, `Storage Blob Data Reader` on the state account, and a custom role `swa-preview-deployer-<project>-<environment>-<location_short>-<suffix>` on the app resource group (the name is unique in the tenant; it can read the Static Web App and its deployment token and delete preview environments, nothing more). It has no role on the subscription, so a leaked workflow can't touch anything else in it
-- adds a federated credential for the `production` environment to `sp-<project>-github`, and one for pull requests of this repository to `sp-<project>-github-plan` only (the plan in the pull request checks, below). The identity that can write has no pull request credential, and a re-run removes one from it if an earlier version added it. The repository is taken from the `origin` remote (set `GITHUB_REPOSITORY=<owner>/<repo>` in the environment or `.env` to override). When the GitHub CLI is signed in, the subject format is read from GitHub, so repositories whose tokens use immutable IDs (`repo:<owner>@<id>/<repo>@<id>`) work too, and an existing credential with the wrong subject is updated
-- creates the `production` environment if it is missing and the GitHub CLI is signed in, and restricts it to deployments from `main`. It applies the same rule to an existing environment and keeps its reviewers
-- sets `ARM_CLIENT_ID`, `ARM_PLAN_CLIENT_ID`, `ARM_TENANT_ID` and `ARM_SUBSCRIPTION_ID` as repository variables if the [GitHub CLI](https://cli.github.com/) is installed and signed in, otherwise prints them to add by hand
+- gives the deploy identity Contributor on those two resource groups **only**, and `Storage Blob Data Contributor` on the state account. It gives the pull request identity Reader on the two groups, `Storage Blob Data Reader` on the state account, and a custom role `swa-preview-deployer-<project>-<environment>-<location_short>-<suffix>` on the app resource group (the name is unique in the tenant; it can read the Static Web App and its deployment token and delete preview environments, nothing more). Neither has a role on the subscription, so a leaked workflow can't touch anything else in it. The roles are for this project only: another project's setup gives the same identities roles on its own groups
+- adds a federated credential for the `production` environment to the deploy identity, and one for pull requests of this repository to the pull request identity only (the plan in the pull request checks, below). The deploy identity has no pull request credential, and the pull request identity has no production one. Credential names start with `gh-<owner>-<repo>`, so every repository gets its own. The repository is taken from the `origin` remote (set `GITHUB_REPOSITORY=<owner>/<repo>` in the environment or `.env` to override). The subject format is read from GitHub, so repositories whose tokens use immutable IDs (`repo:<owner>@<id>/<repo>@<id>`) work too, and an existing credential with the wrong subject is updated
+- creates the `production` environment if it is missing, and restricts it to deployments from `main`. It applies the same rule to an existing environment and keeps its reviewers
+- sets `ARM_SUBSCRIPTION_ID` as a repository variable, and no other. If the GitHub CLI is not signed in, it prints the variable to add by hand, and reads the three identity variables from the environment or `.env` instead
 
-It reuses whatever already exists, so it is safe to run again.
+It reuses whatever already exists, so it is safe to run again. Run it for one repository at a time: Azure rejects credentials written to one identity at the same time.
 
-### Moving an existing project
-
-A project made from an earlier version of the template had the identity as Contributor on the whole subscription, a credential for `main`, and Terraform creating the resource group. To move it:
-
-1. Merge the template's changes into the project, but **don't push them to `main` yet**: the workflow would run in the `production` environment before its credential exists.
-2. Run `sh scripts/create-service-principal.sh` with an account that may assign roles. It adds everything listed above (including the `main`-only rule on the `production` environment), then removes the subscription-wide Contributor role and the `main` credential. Nothing else is deleted.
-3. Run `sh scripts/provision.sh` once, locally (the workflow on `main` is still the old one, and its credential is gone after step 2). It turns shared-key access off on the state account and soft delete on, and Terraform stops managing the resource group. It does this **without deleting it**: the state forgets the group, and the group and the Static Web App stay as they are.
-4. Push to `main`. Step 2 also created the pull request identity and set `ARM_PLAN_CLIENT_ID`, so pull requests get the plan and a preview from then on.
-
-If the project also uses other resource groups with this service principal, give it a role on them before step 2, because step 2 removes its access to the rest of the subscription.
+**One pair of identities holds 20 repositories.** A managed identity takes at most 20 federated credentials, and every repository uses one on each identity. For the 21st repository, create a second pair (for example with the suffix `-02`) and set `ARM_CLIENT_ID` and `ARM_PLAN_CLIENT_ID` as variables of that repository. Setup then uses those. The same applies to a project that needs identities of its own for any other reason.
 
 ### Repository variables
 
-These live in **Settings → Secrets and variables → Actions → Variables**. None of them are secrets. Until `ARM_CLIENT_ID` is set, the workflow is skipped instead of failing:
+These live in **Settings → Secrets and variables → Actions → Variables**. None of them are secrets. Until `ARM_CLIENT_ID` is set, the workflow is skipped instead of failing. A variable of the repository wins over one of the organization with the same name, which is how GitHub resolves them for the workflows and how `setup.sh` reads them.
 
-| Name                      | Value                                                 |
-| ------------------------- | ----------------------------------------------------- |
-| `ARM_CLIENT_ID`           | Application (client) ID of the service principal      |
-| `ARM_PLAN_CLIENT_ID`      | Application (client) ID of the pull request identity |
-| `ARM_TENANT_ID`           | Tenant ID (`az account show --query tenantId -o tsv`) |
-| `ARM_SUBSCRIPTION_ID`     | Subscription to deploy into                           |
-| `RESOURCE_OWNER`          | Optional, value of the `owner` tag                    |
-| `TFSTATE_RESOURCE_GROUP`  | Optional, overrides the state resource group          |
-| `TFSTATE_STORAGE_ACCOUNT` | Optional, overrides the state storage account         |
-| `TFSTATE_CONTAINER`       | Optional, defaults to `tfstate`                       |
-| `TFSTATE_KEY`             | Optional, defaults to `terraform.tfstate`             |
+| Name                      | Value                                                                    | Set on                                      |
+| ------------------------- | ------------------------------------------------------------------------ | ------------------------------------------- |
+| `ARM_CLIENT_ID`           | Client ID of the deploy identity                                         | Organization, or the repository to override |
+| `ARM_PLAN_CLIENT_ID`      | Client ID of the pull request identity                                   | Organization, or the repository to override |
+| `ARM_TENANT_ID`           | Tenant ID (`az account show --query tenantId -o tsv`)                    | Organization, or the repository to override |
+| `ARM_SUBSCRIPTION_ID`     | Subscription to deploy into                                              | The repository only (`setup.sh` sets it)    |
+| `RESOURCE_OWNER`          | Optional, value of the `owner` tag                                       | The repository                              |
+| `TFSTATE_RESOURCE_GROUP`  | Optional, overrides the state resource group                             | The repository                              |
+| `TFSTATE_STORAGE_ACCOUNT` | Optional, overrides the state storage account                            | The repository                              |
+| `TFSTATE_CONTAINER`       | Optional, defaults to `tfstate`                                          | The repository                              |
+| `TFSTATE_KEY`             | Optional, defaults to `terraform.tfstate`                                | The repository                              |
+
+If an organization variable is limited to selected repositories, include this one. Outside an organization, set the three identity variables on the repository.
 
 On a new project, the first push after setting the variables runs both jobs only if it changes files for both. To provision and deploy everything at once, run the workflow manually.
 
@@ -247,7 +244,7 @@ The plan reads the real state and is shown as one comment on the pull request, w
 
 **Pull requests from forks never sign in to Azure** and never run the plan: their code gets only the checks above.
 
-**Pull requests sign in as a separate identity** (`sp-<project>-github-plan`), not as the one that provisions and deploys. For the plan it only reads: Reader on the two resource groups and `Storage Blob Data Reader` on the state. Pull request code can run during a plan (a Terraform `external` data source or `local-exec` runs commands), so the identity cannot change your infrastructure. Because it only reads, the plan compares your change with the state recorded by the last provision and does **not** refresh it from Azure: it shows what your change would do, and does not show drift made outside Terraform. The plan job is skipped until `ARM_PLAN_CLIENT_ID` is set.
+**Pull requests sign in as a separate identity** (the one in `ARM_PLAN_CLIENT_ID`), not as the one that provisions and deploys. For the plan it only reads: Reader on the two resource groups and `Storage Blob Data Reader` on the state. Pull request code can run during a plan (a Terraform `external` data source or `local-exec` runs commands), so the identity cannot change your infrastructure. Because it only reads, the plan compares your change with the state recorded by the last provision and does **not** refresh it from Azure: it shows what your change would do, and does not show drift made outside Terraform. The plan job is skipped until `ARM_PLAN_CLIENT_ID` is set.
 
 What this identity can still reach, so know it before you give anyone write access: the state, which holds the Static Web App's deployment token, and, for previews (below), the token itself through a custom role. The token is a secret that can publish to the site, production included. A pull request's code can use it, so only give write access to people you would trust with that, and review changes to `.github/workflows/` and `infra/` before relying on a plan or a preview. For stronger isolation, run these jobs in a GitHub environment that needs a reviewer's approval, and trust that environment's credential instead of the pull request one.
 

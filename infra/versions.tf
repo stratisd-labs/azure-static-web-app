@@ -18,7 +18,7 @@ terraform {
 provider "azurerm" {
   features {}
   # The identity GitHub Actions uses only has access to this project's resource groups, so
-  # the provider can't register resource providers. create-service-principal.sh does it
+  # the provider can't register resource providers. setup.sh does it
   resource_provider_registrations = "none"
   subscription_id                 = var.subscription_id
 }

@@ -2,9 +2,9 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "Create GitHub service principal",
+      "label": "Set up the project (setup.sh)",
       "type": "shell",
-      "command": "sh scripts/create-service-principal.sh",
+      "command": "sh scripts/setup.sh",
       "options": {
         "cwd": "${workspaceFolder}"
       },
