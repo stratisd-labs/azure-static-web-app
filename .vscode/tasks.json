@@ -41,6 +41,19 @@
       "problemMatcher": []
     },
     {
+      "label": "Show DNS records",
+      "type": "shell",
+      "command": "sh scripts/dns-records.sh",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "Deploy to Azure",
       "type": "shell",
       "command": "sh scripts/deploy.sh",
