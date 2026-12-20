@@ -106,8 +106,8 @@ shared_variable() {
 # resolve_shared_identity <owner/repo>: reads ARM_CLIENT_ID (the identity that deploys),
 # ARM_PLAN_CLIENT_ID (the pull request identity) and ARM_TENANT_ID as they are in effect and
 # sets shared_client_id, shared_plan_client_id and shared_tenant_id. Setup never writes these
-# variables. When the GitHub CLI is not signed in it reads them from the environment (.env)
-# instead. Stops before anything has been changed when one of them is not set. Keep this text
+# variables. When the GitHub CLI is not signed in it reads them from the environment of the
+# command instead. Stops before anything has been changed when one of them is not set. Keep this text
 # the same in both templates
 resolve_shared_identity() {
   if gh_signed_in; then
@@ -115,7 +115,7 @@ resolve_shared_identity() {
     shared_plan_client_id=$(shared_variable ARM_PLAN_CLIENT_ID "$1")
     shared_tenant_id=$(shared_variable ARM_TENANT_ID "$1")
   else
-    echo "The GitHub CLI is not signed in, so the identity variables are read from the environment or .env"
+    echo "The GitHub CLI is not signed in, so the identity variables are read from the environment of this command"
     shared_client_id="$ARM_CLIENT_ID"
     shared_plan_client_id="$ARM_PLAN_CLIENT_ID"
     shared_tenant_id="$ARM_TENANT_ID"
