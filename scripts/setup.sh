@@ -220,3 +220,17 @@ else
   echo "Add this repository variable on $repo (Settings > Secrets and variables > Actions > Variables):"
   echo "  ARM_SUBSCRIPTION_ID=$TF_VAR_subscription_id"
 fi
+
+# The optional Cloudflare token (cloudflare_dns in infra/variables.tf) is a secret, so it goes in as
+# a repository secret, read from the environment of this script and never printed. It is a
+# repository secret and not an environment one because the pull request plan job has no
+# environment: an environment would change the sign-in subject its Azure credential trusts. It is
+# only written when it is set, so a project that does not use Cloudflare never gets the secret
+if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+  if [ "$gh_ready" = true ]; then
+    echo "Setting CLOUDFLARE_API_TOKEN on $repo"
+    printf '%s' "$CLOUDFLARE_API_TOKEN" | gh secret set CLOUDFLARE_API_TOKEN --repo "$repo"
+  else
+    echo "Add the secret CLOUDFLARE_API_TOKEN on $repo (Settings > Secrets and variables > Actions > Secrets)"
+  fi
+fi

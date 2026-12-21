@@ -42,4 +42,7 @@ resource "azurerm_static_web_app_custom_domain" "main" {
   static_web_app_id = azurerm_static_web_app.main.id
   domain_name       = var.custom_domain
   validation_type   = var.custom_domain_validation
+
+  # With the optional Cloudflare record on, the CNAME is in place before Azure checks it
+  depends_on = [cloudflare_record.custom_domain]
 }

@@ -42,6 +42,10 @@ jobs:
           terraform -chdir=infra init -backend=false -input=false
           terraform -chdir=infra validate
 
+      # The optional Cloudflare records, planned with mocked providers: nothing reaches Cloudflare
+      - name: Terraform test
+        run: terraform -chdir=infra test
+
       - name: Shellcheck
         run: shellcheck scripts/*.sh
 
@@ -88,6 +92,7 @@ jobs:
           ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
           ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
           RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP }}
           TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
           TFSTATE_CONTAINER: ${{ vars.TFSTATE_CONTAINER }}

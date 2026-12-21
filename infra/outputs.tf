@@ -11,6 +11,9 @@ output "deployment_token" {
 
 output "custom_domain_dns_records" {
   description = "DNS records to create at your DNS provider for the custom domain. Empty when no custom domain is set."
+  # Azure marks the dns-txt-token validation token as sensitive, and an output that uses it has to
+  # be sensitive too. terraform output -json still prints it, which is what Show DNS records reads
+  sensitive = true
   value = var.custom_domain == "" ? [] : (
     var.custom_domain_validation == "cname-delegation" ? [
       {
