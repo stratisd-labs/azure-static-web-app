@@ -1,7 +1,8 @@
 locals {
-  # Same tag keys as the Vercel template: app, environment, region, managedby, hosted and owner
+  # Same tag keys as the Vercel template: app, domain, environment, region, managedby, hosted and owner
   tags = merge({
     app         = var.project
+    domain      = var.domain
     environment = var.environment
     region      = var.location_short
     hosted      = "azure"
@@ -11,7 +12,7 @@ locals {
 # The scripts create the resource group (and keep its tags), so the identity that runs
 # Terraform only needs access to this group
 data "azurerm_resource_group" "main" {
-  name = "rg-${var.project}-${var.environment}-${var.location_short}"
+  name = "rg-${var.project}-${var.domain}-${var.environment}-${var.location_short}"
 }
 
 # Projects made from an earlier version of the template had Terraform create the resource
@@ -25,7 +26,7 @@ removed {
 }
 
 resource "azurerm_static_web_app" "main" {
-  name                = "stapp-${var.project}-${var.environment}-${var.location_short}"
+  name                = "stapp-${var.project}-${var.domain}-${var.environment}-${var.location_short}"
   resource_group_name = data.azurerm_resource_group.main.name
   location            = data.azurerm_resource_group.main.location
   sku_tier            = var.sku_tier

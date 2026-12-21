@@ -9,6 +9,17 @@ variable "project" {
   default     = "web-app"
 }
 
+variable "domain" {
+  description = "The part of the app this project serves, or shared. A closed list: add yours here first."
+  type        = string
+  default     = "web"
+
+  validation {
+    condition     = contains(["web", "shared"], var.domain)
+    error_message = "domain must be in the list in infra/variables.tf. Add it there first."
+  }
+}
+
 variable "environment" {
   description = "Environment name used in resource names and tags."
   type        = string

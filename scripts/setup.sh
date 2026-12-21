@@ -82,7 +82,7 @@ ensure_role "$plan_sp_object_id" ServicePrincipal "$state_read_role" "$state_acc
 # Custom role names are unique in the whole tenant, and the role can only be assigned in this
 # app resource group, so the name is as specific as the resources: the same project in another
 # subscription (the suffix comes from it), environment or region gets its own role
-preview_role="swa-preview-deployer-$project-$environment-$location_short-$state_suffix"
+preview_role="swa-preview-deployer-$project-$domain-$environment-$location_short-$state_suffix"
 preview_role_json="{
   \"Name\": \"$preview_role\",
   \"IsCustom\": true,
