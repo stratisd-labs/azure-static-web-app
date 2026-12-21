@@ -67,6 +67,19 @@ variable "custom_domain" {
   default     = ""
 }
 
+variable "cloudflare_dns" {
+  description = "Manage the site's DNS records in Cloudflare. Off by default. The zone is the last two labels of custom_domain, so domains under a suffix such as .co.uk are not supported. Needs CLOUDFLARE_API_TOKEN."
+  type        = bool
+  default     = false
+}
+
+variable "cloudflare_api_token" {
+  description = "Cloudflare API token, Zone Read and DNS Edit on the zone. Only used when cloudflare_dns is on. Set from CLOUDFLARE_API_TOKEN, never from a file."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
 variable "custom_domain_validation" {
   description = "How Azure checks that you own the custom domain: cname-delegation for a subdomain such as www.example.com, dns-txt-token for an apex domain such as example.com."
   type        = string

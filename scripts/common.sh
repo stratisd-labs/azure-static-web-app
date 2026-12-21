@@ -48,6 +48,13 @@ if [ -z "$TF_VAR_subscription_id" ]; then
 fi
 export TF_VAR_subscription_id
 
+# The Cloudflare token, for the optional Cloudflare DNS records (cloudflare_dns in
+# infra/variables.tf). It is only read by Terraform, never printed, and may be empty
+if [ -z "$TF_VAR_cloudflare_api_token" ] && [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+  TF_VAR_cloudflare_api_token="$CLOUDFLARE_API_TOKEN"
+  export TF_VAR_cloudflare_api_token
+fi
+
 # Owner tag on the resources
 if [ -z "$TF_VAR_owner" ] && [ -n "$RESOURCE_OWNER" ]; then
   TF_VAR_owner="$RESOURCE_OWNER"

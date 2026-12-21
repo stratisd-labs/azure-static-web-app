@@ -55,6 +55,7 @@ The other variables can be changed the same way:
 | `sku_tier`        | `Free`       | Static Web App SKU (`Free` or `Standard`)        |
 | `custom_domain`   |              | Optional custom domain, such as `www.example.com` (see below) |
 | `custom_domain_validation` | `cname-delegation` | `cname-delegation` for a subdomain, `dns-txt-token` for an apex domain |
+| `cloudflare_dns`  | `false`      | Create the custom domain's DNS records in Cloudflare (see Cloudflare DNS below) |
 | `owner`           |              | Owner tag on the resources (see below)           |
 | `tags`            | `{}`         | Extra tags merged onto the default tags          |
 
@@ -70,6 +71,25 @@ Set `custom_domain` (in `variables.tf`, like `project`) to attach your own domai
 - **An apex domain** such as `example.com` (`custom_domain_validation = "dns-txt-token"`): a `TXT` record with the validation token, and an `ALIAS` (also called `ANAME`) record to the default host name. Which record types you can create depends on your DNS provider. The token appears in the output after the first apply.
 
 After the apply, run the **Show DNS records** task in VS Code (or `sh scripts/dns-records.sh`) to print the records to create at your DNS provider: type, name and value of each, including the ownership check. It only reads the recorded state, with your `az login` and the read access you already have, and changes nothing. With no custom domain set, no state storage yet (run `setup.sh` or `provision.sh`), or a domain that is not applied yet, it says so.
+
+#### Cloudflare DNS (optional)
+
+If the domain's DNS is on Cloudflare, Terraform can create the site's records for you. Set `cloudflare_dns = true` in `infra/variables.tf`, next to `custom_domain`. It is off by default: then there is no Cloudflare resource, no token is needed and you create the records by hand from the **Show DNS records** task.
+
+With it on, the same apply that adds the domain also creates the records of the output in the domain's Cloudflare zone, DNS only (not proxied):
+
+- **A subdomain** (`cname-delegation`): the `CNAME`. It is created before the domain is added, so Azure finds it when it checks.
+- **An apex domain** (`dns-txt-token`): the `TXT` token and the alias. Cloudflare serves the alias as a `CNAME` at the apex (CNAME flattening). The domain is added first, because the token only exists once it is, so the `TXT` record follows in the same apply.
+
+Other things to know:
+
+- **Only the site's records.** Terraform manages those records and never reads, changes or deletes any other record in the zone, such as email records.
+- **An existing record is taken over.** If a record with the same name and type is already in the zone (one you added by hand, say), the first apply sets it to the needed value instead of failing or duplicating it, and the domain keeps resolving. The plan shows it as a create.
+- **The zone is the last two labels of `custom_domain`**: `example.com` for `example.com` or `www.example.com`. Domains under a multi-part suffix, such as `example.co.uk`, are not supported: leave `cloudflare_dns` off and add the records by hand.
+- **The token.** Create a [Cloudflare API token](https://dash.cloudflare.com/profile/api-tokens) with **Zone: Read** and **DNS: Edit**, limited to the zone of the domain, and set it as `CLOUDFLARE_API_TOKEN` in `.env`. `setup.sh` stores it as the repository secret `CLOUDFLARE_API_TOKEN`, which the pull request plan and the provision job both read (a pull request plan has no environment, so it cannot have an environment secret). It is never printed or committed. Only pull requests from this repository get it, never forks, so limit it to the zone and give it an expiry date.
+- **If something is missing** (the switch is on but there is no token or no `custom_domain`, or the zone is not found or not visible to the token), the plan stops with a message saying what to set.
+
+The plan on a pull request shows the records before they are applied on `main`.
 
 The custom domain needs no role beyond Contributor on the app resource group, which the identity that provisions already has. Previews do not use the custom domain. The Free plan allows 2 custom domains, the Standard plan 6.
 
