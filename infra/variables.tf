@@ -33,6 +33,12 @@ variable "owner" {
   default     = ""
 }
 
+variable "managedby" {
+  description = "What manages the resources, added as the managedby tag: the owner/repo of the repository. Set from the repository by the scripts."
+  type        = string
+  default     = ""
+}
+
 variable "sku_tier" {
   description = "Static Web App SKU tier (Free or Standard)."
   type        = string
