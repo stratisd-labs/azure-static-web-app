@@ -90,11 +90,22 @@ esac
 
 echo "Create these DNS records at your DNS provider for $custom_domain:"
 echo
-# terraform output -json prints one key per line, in alphabetical order: name, type, value
-printf '%s\n' "$records" | awk '
-  function field(line) { sub(/^[^:]*: *"/, "", line); sub(/",? *$/, "", line); return line }
-  /"name":/  { name = field($0) }
-  /"type":/  { type = field($0) }
-  /"value":/ { value = field($0) }
-  /}/        { if (name != "") printf "%-26s %s  %s\n", type, name, value; name = ""; type = ""; value = "" }
+# terraform output -json may print the list on one line or one key per line, in any key order, so
+# this reads each {...} object and picks its name, type and value by key
+printf '%s' "$records" | tr '\n' ' ' | awk '
+  function field(obj, key,   s) {
+    if (!match(obj, "\"" key "\" *: *\"([^\"\\\\]|\\\\.)*\"")) return ""
+    s = substr(obj, RSTART, RLENGTH)
+    sub(/^[^:]*: *"/, "", s)
+    sub(/"$/, "", s)
+    gsub(/\\"/, "\"", s)
+    return s
+  }
+  {
+    n = split($0, objects, "}")
+    for (i = 1; i <= n; i++) {
+      name = field(objects[i], "name")
+      if (name != "") printf "%-26s %s  %s\n", field(objects[i], "type"), name, field(objects[i], "value")
+    }
+  }
 '
