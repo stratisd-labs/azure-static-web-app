@@ -13,7 +13,7 @@ name: Pull request preview
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened, closed, ready_for_review]
     branches: [main]
 
 # One run per pull request at a time. A newer run waits instead of cancelling a deploy that
@@ -36,6 +36,7 @@ jobs:
     name: Deploy the preview
     # The repository name is the template's own: previews are skipped there
     if: >-
+      github.event.pull_request.draft == false &&
       github.event.action != 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.repository != 'stratisd-labs/azure-static-web-app' &&
