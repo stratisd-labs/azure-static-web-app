@@ -73,8 +73,27 @@ variable "cloudflare_dns" {
   default     = false
 }
 
+variable "redirect_domains" {
+  description = "Optional extra domains that redirect to custom_domain, keeping the path and query string (a 301). Each has its own cloudflare_dns flag, off by default: on, its DNS records are created in its own Cloudflare zone; off, they are listed in the redirect_domain_dns_records output to create by hand. How Azure checks each is derived from the domain: a TXT token for an apex domain, CNAME delegation for a subdomain. Needs custom_domain, and the redirect only works once custom_domain is set as the app's default domain in the Azure portal (see the README). The Free plan allows 1 redirect domain (2 custom domains in all), Standard 4 (5 in all). Example: [{ domain = \"old.example.com\" }, { domain = \"example.org\", cloudflare_dns = true }]"
+  type = list(object({
+    domain         = string
+    cloudflare_dns = optional(bool, false)
+  }))
+  default = []
+
+  validation {
+    condition     = alltrue([for d in var.redirect_domains : can(regex("^([a-z0-9]([a-z0-9-]*[a-z0-9])?[.])+[a-z]{2,}$", d.domain))])
+    error_message = "Each redirect domain must be a lowercase domain name such as old.example.com, with no scheme, port or path."
+  }
+
+  validation {
+    condition     = length(distinct([for d in var.redirect_domains : d.domain])) == length(var.redirect_domains)
+    error_message = "A domain is listed twice in redirect_domains."
+  }
+}
+
 variable "cloudflare_api_token" {
-  description = "Cloudflare API token, Zone Read and DNS Edit on the zone. Only used when cloudflare_dns is on. Set from CLOUDFLARE_API_TOKEN, never from a file."
+  description = "Cloudflare API token, Zone Read and DNS Edit on every zone Terraform manages: the zone of custom_domain when cloudflare_dns is on, and the zone of each redirect domain whose cloudflare_dns is on. Only used then. Set from CLOUDFLARE_API_TOKEN, never from a file."
   type        = string
   default     = ""
   sensitive   = true

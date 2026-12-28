@@ -69,3 +69,64 @@ resource "cloudflare_record" "custom_domain_token" {
   ttl             = 1
   allow_overwrite = true
 }
+
+# Redirect domains with cloudflare_dns on: the same records as for the main domain, in the zone of
+# each domain (the last two labels), looked up once per zone. Only these records are managed. A
+# subdomain gets the CNAME before the domain is added, because Azure checks it then. An apex
+# domain gets the CNAME (flattened by Cloudflare) and, once the domain exists, the TXT token
+locals {
+  redirect_cloudflare_domains = { for domain, d in local.redirect_domains : domain => d if d.cloudflare_dns }
+  redirect_cloudflare_zone = {
+    for domain in keys(local.redirect_cloudflare_domains) :
+    domain => join(".", slice(split(".", domain), max(length(split(".", domain)) - 2, 0), length(split(".", domain))))
+  }
+  redirect_cloudflare_zones = toset(values(local.redirect_cloudflare_zone))
+  redirect_cloudflare_apex_domains = {
+    for domain, d in local.redirect_cloudflare_domains : domain => d if local.redirect_domain_apex[domain]
+  }
+}
+
+data "cloudflare_zones" "redirect" {
+  for_each = local.redirect_cloudflare_zones
+
+  filter {
+    name = each.key
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.cloudflare_api_token != ""
+      error_message = "A redirect domain has cloudflare_dns on but there is no Cloudflare API token. Set CLOUDFLARE_API_TOKEN in .env (and run setup.sh to store it in GitHub), or turn cloudflare_dns off for it."
+    }
+
+    postcondition {
+      condition     = length(self.zones) == 1
+      error_message = "The Cloudflare zone ${each.key} of a redirect domain was not found, or the token cannot see it. Check the zone name (domains under a suffix such as .co.uk are not supported) and that the token has Zone Read and DNS Edit on that zone."
+    }
+  }
+}
+
+resource "cloudflare_record" "redirect_domain" {
+  for_each = local.redirect_cloudflare_domains
+
+  zone_id         = data.cloudflare_zones.redirect[local.redirect_cloudflare_zone[each.key]].zones[0].id
+  name            = each.key
+  type            = "CNAME"
+  content         = azurerm_static_web_app.main.default_host_name
+  proxied         = false
+  ttl             = 1
+  allow_overwrite = true
+}
+
+# The ownership token, only for an apex domain (dns-txt-token)
+resource "cloudflare_record" "redirect_domain_token" {
+  for_each = local.redirect_cloudflare_apex_domains
+
+  zone_id         = data.cloudflare_zones.redirect[local.redirect_cloudflare_zone[each.key]].zones[0].id
+  name            = each.key
+  type            = "TXT"
+  content         = azurerm_static_web_app_custom_domain.redirect[each.key].validation_token
+  proxied         = false
+  ttl             = 1
+  allow_overwrite = true
+}
