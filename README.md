@@ -55,6 +55,7 @@ The other variables can be changed the same way:
 | `sku_tier`        | `Free`       | Static Web App SKU (`Free` or `Standard`)        |
 | `custom_domain`   |              | Optional custom domain, such as `www.example.com` (see below) |
 | `custom_domain_validation` | `cname-delegation` | `cname-delegation` for a subdomain, `dns-txt-token` for an apex domain |
+| `redirect_domains` | `[]`        | Extra domains that redirect to `custom_domain` (see Redirect domains below) |
 | `cloudflare_dns`  | `false`      | Create the custom domain's DNS records in Cloudflare (see Cloudflare DNS below) |
 | `owner`           |              | Owner tag on the resources (see below)           |
 | `tags`            | `{}`         | Extra tags merged onto the default tags          |
@@ -72,11 +73,30 @@ Set `custom_domain` (in `variables.tf`, like `project`) to attach your own domai
 
 After the apply, run the **Show DNS records** task in VS Code (or `sh scripts/dns-records.sh`) to print the records to create at your DNS provider: type, name and value of each, including the ownership check. It only reads the recorded state, with your `az login` and the read access you already have, and changes nothing. With no custom domain set, no state storage yet (run `setup.sh` or `provision.sh`), or a domain that is not applied yet, it says so.
 
+#### Redirect domains (optional)
+
+To answer on more than one domain, list the others in `redirect_domains` in `infra/variables.tf`, next to `custom_domain`:
+
+```hcl
+default = [
+  { domain = "old.example.com" },
+  { domain = "example.org", cloudflare_dns = true },
+]
+```
+
+`custom_domain` serves the site. Each redirect domain is added to the Static Web App as a custom domain, and Azure answers it with a permanent **301** to the main domain, keeping the path and query string. The list is empty by default and then nothing changes. A redirect domain needs a `custom_domain`: with it empty, the plan stops.
+
+- **Validation is derived from the domain.** An apex domain (`example.org`) is validated by a `TXT` token and a subdomain (`old.example.com`) by `CNAME` delegation, as for the main domain. There is no setting for it, and it counts labels: an apex domain under a multi-part suffix (`example.co.uk`) is treated as a subdomain, which Azure rejects, so such domains are not supported as redirect domains.
+- **Plan limits.** An app has at most 2 custom domains on the **Free** plan and 5 on **Standard**, so `redirect_domains` takes at most **1** domain on Free and **4** on Standard (the main domain is one of them). A longer list stops the plan, with a message naming the plan and its limit.
+- **Cloudflare, per domain.** Each redirect domain has its own `cloudflare_dns` flag, off by default, independent of the main domain's and of the other domains, for a project whose domains are not all in Cloudflare. **On:** the apply creates the domain's records in its own Cloudflare zone, the same ones as for the main domain (a `CNAME`, and for an apex domain the `TXT` token as well). **Off:** you create its records at its own DNS provider. For a **subdomain**, create the `CNAME` to the app's default host name **before** the apply, as for the main domain: Azure checks it when the domain is added, so the apply fails without it. The host name is the `default_hostname` output, and the main domain's records in **Show DNS records** point at it too. For an **apex domain**, the `TXT` token only exists once the domain is added: apply first, then create the `TXT` token and the `ALIAS` from the `redirect_domain_dns_records` output, which the **Show DNS records** task prints after the main domain's.
+
+**Set the default domain in the Azure portal, once, after the first apply.** Azure redirects every other domain of the app to the one marked as its *default domain*, and nothing but the portal can mark it: neither Azure's REST API (so not Terraform) nor the Azure CLI has a way to set or read it. Until it is set, the redirect domains **serve the site instead of redirecting**. In the portal, open the Static Web App, **Custom domains**, select the main domain (`custom_domain`) and choose **Set default**, then check that a redirect domain answers with a `301` and the `Location` of the main domain (`curl -I https://old.example.com/some/path`). Terraform does not manage it, so later applies leave it alone; set it again if the main domain is ever removed and added back. See [Manage the default domain](https://learn.microsoft.com/azure/static-web-apps/custom-domain-default).
+
 #### Cloudflare DNS (optional)
 
 If the domain's DNS is on Cloudflare, Terraform can create the site's records for you. Set `cloudflare_dns = true` in `infra/variables.tf`, next to `custom_domain`. It is off by default: then there is no Cloudflare resource, no token is needed and you create the records by hand from the **Show DNS records** task.
 
-With it on, the same apply that adds the domain also creates the records of the output in the domain's Cloudflare zone, DNS only (not proxied):
+With it on, the same apply that adds the domain also creates the records of the output in the domain's Cloudflare zone, DNS only (not proxied). A redirect domain with its own flag on gets the same records in its own zone:
 
 - **A subdomain** (`cname-delegation`): the `CNAME`. It is created before the domain is added, so Azure finds it when it checks.
 - **An apex domain** (`dns-txt-token`): the `TXT` token and the alias. Cloudflare serves the alias as a `CNAME` at the apex (CNAME flattening). The domain is added first, because the token only exists once it is, so the `TXT` record follows in the same apply.
@@ -86,8 +106,8 @@ Other things to know:
 - **Only the site's records.** Terraform manages those records and never reads, changes or deletes any other record in the zone, such as email records.
 - **An existing record is taken over.** If a record with the same name and type is already in the zone (one you added by hand, say), the first apply sets it to the needed value instead of failing or duplicating it, and the domain keeps resolving. The plan shows it as a create.
 - **The zone is the last two labels of `custom_domain`**: `example.com` for `example.com` or `www.example.com`. Domains under a multi-part suffix, such as `example.co.uk`, are not supported: leave `cloudflare_dns` off and add the records by hand.
-- **The token.** Create a [Cloudflare API token](https://dash.cloudflare.com/profile/api-tokens) with **Zone: Read** and **DNS: Edit**, limited to the zone of the domain, and set it as `CLOUDFLARE_API_TOKEN` in `.env`. `setup.sh` stores it as the repository secret `CLOUDFLARE_API_TOKEN`, which the pull request plan and the provision job both read (a pull request plan has no environment, so it cannot have an environment secret). It is never printed or committed. Only pull requests from this repository get it, never forks, so limit it to the zone and give it an expiry date.
-- **If something is missing** (the switch is on but there is no token or no `custom_domain`, or the zone is not found or not visible to the token), the plan stops with a message saying what to set.
+- **The token.** Create a [Cloudflare API token](https://dash.cloudflare.com/profile/api-tokens) with **Zone: Read** and **DNS: Edit** on **every zone Terraform manages**: the zone of `custom_domain` when `cloudflare_dns` is on, and the zone of each redirect domain whose flag is on (limit it to those zones, not the whole account), and set it as `CLOUDFLARE_API_TOKEN` in `.env`. `setup.sh` stores it as the repository secret `CLOUDFLARE_API_TOKEN`, which the pull request plan and the provision job both read (a pull request plan has no environment, so it cannot have an environment secret). It is never printed or committed. Only pull requests from this repository get it, never forks, so limit it to those zones and give it an expiry date.
+- **If something is missing** (the switch is on but there is no token or no `custom_domain`, or a zone is not found or not visible to the token), the plan stops with a message saying what to set.
 
 The plan on a pull request shows the records before they are applied on `main`.
 

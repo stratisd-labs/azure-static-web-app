@@ -88,24 +88,45 @@ case "$records" in
   *) apply_first ;;
 esac
 
-echo "Create these DNS records at your DNS provider for $custom_domain:"
-echo
+# print_records <records JSON>: one line per record, type then name then value
 # terraform output -json may print the list on one line or one key per line, in any key order, so
 # this reads each {...} object and picks its name, type and value by key
-printf '%s' "$records" | tr '\n' ' ' | awk '
-  function field(obj, key,   s) {
-    if (!match(obj, "\"" key "\" *: *\"([^\"\\\\]|\\\\.)*\"")) return ""
-    s = substr(obj, RSTART, RLENGTH)
-    sub(/^[^:]*: *"/, "", s)
-    sub(/"$/, "", s)
-    gsub(/\\"/, "\"", s)
-    return s
-  }
-  {
-    n = split($0, objects, "}")
-    for (i = 1; i <= n; i++) {
-      name = field(objects[i], "name")
-      if (name != "") printf "%-26s %s  %s\n", field(objects[i], "type"), name, field(objects[i], "value")
+print_records() {
+  printf '%s' "$1" | tr '\n' ' ' | awk '
+    function field(obj, key,   s) {
+      if (!match(obj, "\"" key "\" *: *\"([^\"\\\\]|\\\\.)*\"")) return ""
+      s = substr(obj, RSTART, RLENGTH)
+      sub(/^[^:]*: *"/, "", s)
+      sub(/"$/, "", s)
+      gsub(/\\"/, "\"", s)
+      return s
     }
-  }
-'
+    {
+      n = split($0, objects, "}")
+      for (i = 1; i <= n; i++) {
+        name = field(objects[i], "name")
+        if (name != "") printf "%-26s %s  %s\n", field(objects[i], "type"), name, field(objects[i], "value")
+      }
+    }
+  '
+}
+
+echo "Create these DNS records at your DNS provider for $custom_domain:"
+echo
+print_records "$records"
+
+# The redirect domains that are not managed in Cloudflare, when there are any. A state applied
+# before redirect_domains existed has no such output, and an empty list means there are none
+case "$all_outputs" in
+  *'"redirect_domain_dns_records"'*)
+    redirect_records=$(terraform -chdir=infra output -json redirect_domain_dns_records)
+    case "$redirect_records" in
+      *'"name"'*)
+        echo
+        echo "Create these DNS records for the redirect domains that are not managed in Cloudflare:"
+        echo
+        print_records "$redirect_records"
+        ;;
+    esac
+    ;;
+esac
